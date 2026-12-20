@@ -28,6 +28,11 @@ from routers import appeals as appeals_router
 from routers import users as users_router
 from routers import reports as reports_router
 from routers import carousel as carousel_router
+from routers import search as search_router
+from routers import agent as agent_router
+from routers import audit_meta as audit_meta_router
+from routers import profile as profile_router
+from routers import notifications as notifications_router
 
 
 class JsonFormatter(logging.Formatter):
@@ -100,6 +105,13 @@ async def lifespan(app: FastAPI):
     from audit.pipeline import auto_fold_expired
     folded = auto_fold_expired(24)
     logging.getLogger("audit").info("lifespan init_db ok, auto_fold_expired folded=%s", folded)
+    # 向量检索预热放到后台线程：首个搜索请求不必等模型加载（约 15s），
+    # 启动也不会被 torch 拖慢；模型缺失时仅告警，全文检索照常可用。
+    try:
+        import embedding
+        embedding.warmup(block=False)
+    except Exception as e:  # noqa: BLE001
+        logging.getLogger("search").warning("向量检索预热未启动: %s", e)
     yield
 
 
@@ -149,6 +161,11 @@ app.include_router(appeals_router.router)
 app.include_router(users_router.router)
 app.include_router(reports_router.router)
 app.include_router(carousel_router.router)
+app.include_router(search_router.router)
+app.include_router(agent_router.router, prefix="/api/agent", tags=["agent"])
+app.include_router(audit_meta_router.router, prefix="/api/audit", tags=["audit"])
+app.include_router(profile_router.router)
+app.include_router(notifications_router.router)
 
 if os.path.isdir(STATIC_DIR):
     app.router.routes.append(

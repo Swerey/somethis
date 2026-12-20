@@ -14,12 +14,87 @@ DB_PATH = DATABASE_PATH
 
 _lock = threading.RLock()
 
+# 库文件级 journal_mode 只需成功设置一次（结果持久化在库文件头）
+_WAL_READY = False
+_WAL_LOCK = threading.Lock()
+
+
+def _ensure_wal(conn=None) -> bool:
+    """确保库为 WAL 模式，成功后置位 _WAL_READY，后续建连不再重复协商。"""
+    global _WAL_READY
+    if _WAL_READY:
+        return True
+    with _WAL_LOCK:
+        if _WAL_READY:
+            return True
+        own = conn is None
+        c = conn or sqlite3.connect(DB_PATH)
+        try:
+            mode = c.execute("PRAGMA journal_mode=WAL").fetchone()
+            ok = bool(mode) and str(mode[0]).lower() == "wal"
+            if own:
+                c.commit()
+        except Exception:
+            ok = False
+        finally:
+            if own:
+                c.close()
+        _WAL_READY = ok
+        return ok
+
+
+# ---- 常驻保活连接 ----
+# SQLite 在"最后一个连接关闭"时会做 WAL checkpoint 并删除 -wal 文件，Windows 下实测
+# 每次 50~65ms。业务层 db_cursor 每次请求都要建 4~6 个连接，逐次关闭会把这些开销
+# 全部串进响应时间（离线发弹幕因此被拖到 700ms）。这里保留一个只读保活的连接，
+# 让库始终有活跃句柄，checkpoint 不再在每次 close 时发生。
+_KEEPALIVE_ENABLED = os.environ.get("HUPU_DB_KEEPALIVE", "1") not in ("0", "false", "False")
+_KEEPALIVE = {"conn": None}
+_KEEPALIVE_LOCK = threading.Lock()
+
+
+def keepalive_conn():
+    """返回常驻保活连接（懒创建，不承担业务事务，仅用于避免频繁 WAL checkpoint）"""
+    if not _KEEPALIVE_ENABLED:
+        return None
+    conn = _KEEPALIVE["conn"]
+    if conn is not None:
+        return conn
+    with _KEEPALIVE_LOCK:
+        if _KEEPALIVE["conn"] is not None:
+            return _KEEPALIVE["conn"]
+        os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+        conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA busy_timeout=5000")
+        _KEEPALIVE["conn"] = conn
+        return conn
+
+
+def close_keepalive():
+    """关闭常驻连接（测试收尾/临时库清理前调用）"""
+    conn = _KEEPALIVE["conn"]
+    _KEEPALIVE["conn"] = None
+    if conn is not None:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
 
 def get_conn():
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
     conn = sqlite3.connect(DB_PATH, check_same_thread=False)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
+    # journal_mode=WAL 已持久化在库文件头，由 init_db() 一次性设置；
+    # 此处若重复协商，Windows 下每次建连需 ~55ms，发一条弹幕要建 4~6 个连接，
+    # 会把离线降级后的响应拖到 300ms 以上，故仅在 walset 未完成时才补设。
+    if not _WAL_READY:
+        _ensure_wal()
+    if _KEEPALIVE["conn"] is None:
+        keepalive_conn()
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA busy_timeout=5000")
     return conn
@@ -43,6 +118,9 @@ def db_cursor():
 
 def init_db():
     """创建所有数据表"""
+    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+    _ensure_wal()          # 一次性把库切到 WAL（持久化），避免每次建连重复协商
+    keepalive_conn()       # 保持一个活跃句柄，避免每次 close 触发 WAL checkpoint
     with db_cursor() as cur:
         cur.executescript("""
         CREATE TABLE IF NOT EXISTS users (
@@ -70,6 +148,7 @@ def init_db():
             status TEXT NOT NULL DEFAULT 'pending',
             view_count INTEGER NOT NULL DEFAULT 0,
             duration INTEGER NOT NULL DEFAULT 0,
+            category TEXT NOT NULL DEFAULT '闲聊',
             created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
             FOREIGN KEY (user_id) REFERENCES users(id)
         );
@@ -94,6 +173,7 @@ def init_db():
             user_id INTEGER NOT NULL,
             content TEXT NOT NULL,
             status TEXT NOT NULL DEFAULT 'visible',
+            parent_id INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
             FOREIGN KEY (post_id) REFERENCES posts(id),
             FOREIGN KEY (user_id) REFERENCES users(id)
@@ -116,6 +196,7 @@ def init_db():
             user_id INTEGER NOT NULL,
             content TEXT NOT NULL,
             status TEXT NOT NULL DEFAULT 'visible',
+            parent_id INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
             FOREIGN KEY (video_id) REFERENCES videos(id),
             FOREIGN KEY (user_id) REFERENCES users(id)
@@ -149,6 +230,25 @@ def init_db():
             created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
             UNIQUE(user_id, follow_user_id)
         );
+
+        -- 站内通知：评论/回复/点赞/关注/举报处置/申诉结果等事件落库，供个人中心通知页读取
+        -- type: comment / reply / video_comment / video_reply / like / follow / report_result / appeal_result
+        -- link 为站内相对地址，直接用于前端跳转，避免前端重复做类型映射
+        CREATE TABLE IF NOT EXISTS notifications (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            actor_id INTEGER DEFAULT NULL,
+            type TEXT NOT NULL,
+            title TEXT NOT NULL DEFAULT '',
+            content TEXT NOT NULL DEFAULT '',
+            target_type TEXT NOT NULL DEFAULT '',
+            target_id INTEGER NOT NULL DEFAULT 0,
+            link TEXT NOT NULL DEFAULT '',
+            is_read INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_notifications_user
+            ON notifications(user_id, is_read, id);
 
         CREATE TABLE IF NOT EXISTS review_queue (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -297,6 +397,7 @@ def init_db():
             created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
             handled_by INTEGER,
             handled_at TEXT,
+            handled_note TEXT NOT NULL DEFAULT '',    -- 处置备注（批次五新增）
             FOREIGN KEY (user_id) REFERENCES users(id)
         );
         CREATE INDEX IF NOT EXISTS idx_reports_status ON reports(status);
@@ -317,6 +418,21 @@ def init_db():
         if not any(c["name"] == "phone" for c in user_cols):
             cur.execute("ALTER TABLE users ADD COLUMN phone TEXT DEFAULT ''")
 
+        # reports 补 handled_note（举报处置备注持久化，批次五新增）
+        report_cols = cur.execute("PRAGMA table_info(reports)").fetchall()
+        if not any(c["name"] == "handled_note" for c in report_cols):
+            cur.execute("ALTER TABLE reports ADD COLUMN handled_note TEXT NOT NULL DEFAULT ''")
+
+        # comments / video_comments 补 parent_id（楼中楼回复，0 表示顶层评论）
+        comment_cols = cur.execute("PRAGMA table_info(comments)").fetchall()
+        if not any(c["name"] == "parent_id" for c in comment_cols):
+            cur.execute("ALTER TABLE comments ADD COLUMN parent_id INTEGER NOT NULL DEFAULT 0")
+        vcomment_cols = cur.execute("PRAGMA table_info(video_comments)").fetchall()
+        if not any(c["name"] == "parent_id" for c in vcomment_cols):
+            cur.execute("ALTER TABLE video_comments ADD COLUMN parent_id INTEGER NOT NULL DEFAULT 0")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_comments_parent ON comments(parent_id)")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_video_comments_parent ON video_comments(parent_id)")
+
         # videos 补 audit_json / url / cover_url（审核结果明细持久化与上传资源地址）
         video_cols = cur.execute("PRAGMA table_info(videos)").fetchall()
         if not any(c["name"] == "audit_json" for c in video_cols):
@@ -327,6 +443,9 @@ def init_db():
             cur.execute("ALTER TABLE videos ADD COLUMN cover_url TEXT DEFAULT ''")
         if not any(c["name"] == "duration" for c in video_cols):
             cur.execute("ALTER TABLE videos ADD COLUMN duration INTEGER NOT NULL DEFAULT 0")
+        # 旧库补 category（视频分类全链路：上传/编辑/筛选/展示都需要该列）
+        if not any(c["name"] == "category" for c in video_cols):
+            cur.execute("ALTER TABLE videos ADD COLUMN category TEXT NOT NULL DEFAULT '闲聊'")
 
         # violations 补 reverted（误判回退标记：1=已回退信用，0=未回退）
         viol_cols = cur.execute("PRAGMA table_info(violations)").fetchall()

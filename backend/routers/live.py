@@ -6,15 +6,26 @@ import json
 import logging
 import time
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
 from db import db_cursor
+from search_index import (
+    SOURCE_LIVE as IDX_LIVE,
+    remove_index, upsert_index,
+)
 from auth import get_current_user, decode_token
-from audit.pipeline import audit_text, enqueue_review
-from models import SOURCE_LIVE, STATUS_BLOCKED
+from audit import engine
+from audit.pipeline import (
+    audit_text,
+    enqueue_review,
+    _degraded_pending_result as _degraded_pending,
+)
+from models import SOURCE_LIVE, SOURCE_LIVE_TITLE
+from audit_logs import write_audit_log
 
 router = APIRouter(prefix="/api/live", tags=["live"])
 
@@ -29,6 +40,25 @@ _video_connections: dict[int, dict] = {}
 _rate_bucket: dict[int, list] = defaultdict(list)
 RATE_WINDOW = 10.0
 RATE_LIMIT = 5
+
+# ---- P0-2b：直播间弹幕「先审后展示」状态口径（与 routers/danmaku.py 完全一致）----
+# VISIBLE_STATUSES：允许对外展示（广播/历史）的放行状态。visible=完全通过；
+# warned=低危提示态（内容本身已通过审核，仅附加提示）。
+VISIBLE_STATUSES = ("visible", "warned")
+# BLOCKED_STATUSES：直接拦截，按真实状态入库留痕（事后可追溯）但绝不对外可见：
+# 不广播、不写搜索索引/语义向量、不计入任何公开统计，仅回推发送者本人。
+BLOCKED_STATUSES = ("blocked", "banned")
+# 非放行内容对发送者本人的统一提示语（不暴露命中词条/类别，与 danmaku.py 一致）。
+PENDING_NOTICE = "已发送，审核通过后展示"
+# 审核调用硬超时：识别服务变慢时不能无限等待，更不能放行（fail-closed）。
+# 与 danmaku.py 同口径：engine.TIMEOUT + 0.5，限幅 0.8~2.0 秒。
+AUDIT_TIMEOUT_SECONDS = max(0.8, min(2.0, float(engine.TIMEOUT) + 0.5))
+# 探测缓存判定识别服务不可用时的收窄超时：此时 engine.predict 会在 <1ms 内快速失败，
+# 链路立即走 fail-closed 暂缓待审，不必再等满 AUDIT_TIMEOUT_SECONDS（约 2s）。
+DEGRADED_AUDIT_TIMEOUT_SECONDS = 0.15
+# 直播弹幕审核专用线程池（与 danmaku.py 的 _audit_pool 同款实现，
+# 超时后线程立即返回，不在事件循环里留下被取消的长任务）
+_audit_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="live-audit")
 
 
 class RoomCreateReq(BaseModel):
@@ -118,7 +148,60 @@ def _userlist(room_id: int, cur):
 
 @router.post("/rooms")
 def create_room(req: RoomCreateReq, user=Depends(get_current_user)):
-    """创建直播间（status=live）"""
+    """创建直播间（status=live）：标题须先过审核（白名单放行），同一用户已有直播中房间时直接复用
+
+    P0-2c：标题审核由 fail-open 改为 fail-closed ——
+      * 仅 status in VISIBLE_STATUSES（visible/warned）才创建房间并写搜索索引；
+      * folded / 审核降级待审（审核服务不可用、超时、异常）：直接拒绝开播，
+        不建房间、不写搜索索引，只写审计日志留痕；
+      * blocked/banned：继续拒绝并提示违规原因。
+    复用分支提前到审核之前：已有直播中房间时新标题不会被采用、也不会落库，
+    无需重复审核，避免审核服务降级期间把正在直播的主播挡在门外。
+    """
+    with db_cursor() as cur:
+        exist = cur.execute(
+            "SELECT * FROM live_rooms WHERE user_id=? AND status='live' ORDER BY id DESC LIMIT 1",
+            (user["id"],),
+        ).fetchone()
+    if exist is not None:
+        return {"room": dict(exist), "existed": True}
+
+    audit = _run_audit(audit_text, req.title, user["id"], SOURCE_LIVE, 0)
+    if not isinstance(audit, dict):
+        # 审核超时/异常：按降级待审处理（status=folded、needs_review=True），绝不放行
+        audit = _degraded_pending(SOURCE_LIVE, 0, user["id"])
+    status = _normalize_status(audit)
+    if status in BLOCKED_STATUSES:
+        # 明确违规：不开播、不留待审队列（无需人工复核），但写审计日志留痕以便事后追溯
+        write_audit_log(
+            operator_id=user["id"], action="live_title_blocked",
+            target_type=SOURCE_LIVE_TITLE, target_id=0,
+            detail=f"开播标题被判违规已拦截（status={status}, "
+                   f"label={audit.get('label') or audit.get('review_label') or ''}）",
+        )
+        raise HTTPException(status_code=400,
+                            detail=f"直播间标题含违规内容已拦截：{audit.get('message') or '内容违规'}")
+    if status not in VISIBLE_STATUSES:
+        # 待审（folded / 降级）：fail-closed，不建房间、不写搜索索引
+        # 补齐人工处置链路：标题原文入 review_queue（source_type=live_room_title，
+        # source_id=0 表示此时尚无房间/消息实体），管理员可在审核台看到标题原文、
+        # 模型标签与结论；该来源无可恢复实体，处置「通过」时不会 UPDATE 任何内容表。
+        title_label = audit.get("review_label") or audit.get("label") or "待审核"
+        title_qid = enqueue_review(
+            SOURCE_LIVE_TITLE, 0, user["id"], req.title,
+            title_label, audit.get("review_risk") or "mid",
+        )
+        write_audit_log(
+            operator_id=user["id"], action="live_title_pending",
+            target_type=SOURCE_LIVE_TITLE, target_id=0,
+            detail=f"开播标题待审，已拒绝开播（status={status}, "
+                   f"label={title_label}）queue_id={title_qid}",
+        )
+        logger.info("live_room_create_pending user_id=%s status=%s queue_id=%s",
+                    user["id"], status, title_qid)
+        raise HTTPException(status_code=400,
+                            detail="标题待审核，暂不能开播：请修改直播间标题后重试")
+
     with db_cursor() as cur:
         cur.execute(
             """INSERT INTO live_rooms (user_id, title, cover, status, started_at)
@@ -128,7 +211,9 @@ def create_room(req: RoomCreateReq, user=Depends(get_current_user)):
         rid = cur.lastrowid
         cur.execute("SELECT * FROM live_rooms WHERE id=?", (rid,))
         row = dict(cur.fetchone())
-    return {"room": row}
+    upsert_index(IDX_LIVE, rid, req.title, body="", url=f"live_room.html?id={rid}",
+                 cover=req.cover or "", author=user.get("nickname") or "", status="live")
+    return {"room": row, "existed": False}
 
 
 @router.get("/rooms")
@@ -185,6 +270,11 @@ def _stop_room_core(room_id: int, user: dict):
         cur.execute("SELECT * FROM live_rooms WHERE id=?", (room_id,))
         row = dict(cur.fetchone())
     _room_connections.pop(room_id, None)
+    # 下播后直播间不再公开可见，同步摘除搜索索引，避免搜索命中已结束的直播
+    try:
+        remove_index(IDX_LIVE, room_id)
+    except Exception as e:
+        logger.warning("直播下播索引摘除失败 room_id=%s: %s", room_id, e)
     return row
 
 
@@ -293,19 +383,95 @@ async def kick_user(room_id: int, req: LiveKickReq, user=Depends(get_current_use
     return {"ok": True, "kicked": kicked}
 
 
+def _normalize_status(audit: dict) -> str:
+    """审核状态归一（P0-2b）：缺失/未知状态一律按 folded（待审）处理，绝不默认放行。
+
+    与 routers/danmaku.py 的 _persist_danmaku 口径一致：
+    status 只允许 visible / warned / folded / blocked / banned 五个取值。
+    """
+    status = (audit or {}).get("status") or "folded"
+    if status not in VISIBLE_STATUSES + BLOCKED_STATUSES + ("folded",):
+        status = "folded"
+    return status
+
+
+def _run_audit(fn, *args):
+    """在线程池中执行审核调用并加硬超时（与 danmaku.py 完全同款）。
+
+    超时或异常返回 None，由 _audit_live 按降级待审处理，
+    绝不在审核结果未知时放行内容。
+    """
+    # 探测缓存（零开销只读）判定服务不可用时用收窄超时，避免等满约 2s；
+    # 缓存未探测过或已过期时沿用 P0-2b 原口径，由 engine.predict 内部探活/失败回写。
+    degraded = not engine.service_available_cached()
+    timeout = DEGRADED_AUDIT_TIMEOUT_SECONDS if degraded else AUDIT_TIMEOUT_SECONDS
+    try:
+        return _audit_pool.submit(fn, *args).result(timeout=timeout)
+    except FutureTimeout:
+        logger.warning("live_audit_timeout timeout=%ss degraded=%s", timeout, degraded)
+        return None
+    except Exception as exc:
+        logger.warning("live_audit_error err=%s", exc)
+        return None
+
+
+async def _audit_live(content: str, uid: int, room_id: int) -> dict:
+    """直播弹幕审核（P0-2b）：加硬超时，超时/异常一律降级待审，不放行。
+
+    与 routers/danmaku.py 的 _audit_sync 同口径：审核结果未知时返回
+    _degraded_pending_result（status=folded、needs_review=True），
+    调用方据此入库 + 写 review_queue，且不对外广播。
+    """
+    audit = await asyncio.to_thread(_run_audit, audit_text, content, uid, SOURCE_LIVE, room_id)
+    if not isinstance(audit, dict):
+        return _degraded_pending(SOURCE_LIVE, room_id, uid)
+    return audit
+
+
 async def _msg_worker(ws: WebSocket, room_id: int, uid: int, queue: asyncio.Queue):
-    """后台弹幕处理 worker：审核 -> 入库 -> 广播（FIFO 保序，不阻塞 WS 接收循环）"""
+    """后台弹幕处理 worker：审核 -> 入库 -> 分流（FIFO 保序，不阻塞 WS 接收循环）
+
+    P0-2b：取消旧「审核后一律广播、由前端折叠」的时序。
+    - blocked/banned：按真实状态入库留痕（事后可追溯），但不广播、不进
+      search_index/semantic_vectors、不进 review_queue、不计入任何公开统计，
+      仅回推发送者本人 blocked 事件；所有对外读取 live_messages 的查询一律
+      带 status IN ('visible','warned') 白名单，故留痕内容不会外泄；
+    - visible/warned：入库后广播给房间内所有连接；
+    - folded（含审核降级待审）：入库（needs_review 时同时写 review_queue），
+      但只向发送者本人回推 pending 提示，房间内其他观众收不到任何内容。
+    """
     while True:
         content = await queue.get()
         try:
-            audit = await asyncio.to_thread(audit_text, content, uid, SOURCE_LIVE, room_id)
-            if audit["status"] == STATUS_BLOCKED:
-                await ws.send_json({"type": "blocked", "audit": audit})
+            audit = await _audit_live(content, uid, room_id)
+            status = _normalize_status(audit)
+            if status in BLOCKED_STATUSES:
+                # 拦截留痕：只落库 + 写审计日志，不广播、不写索引/语义向量、
+                # 不入 review_queue（blocked/banned 为明确违规，无需人工复核）。
+                try:
+                    with db_cursor() as cur:
+                        cur.execute(
+                            "INSERT INTO live_messages (room_id, user_id, content, status) VALUES (?,?,?,?)",
+                            (room_id, uid, content, status),
+                        )
+                        blocked_mid = cur.lastrowid
+                    write_audit_log(
+                        operator_id=uid, action="live_dm_blocked_trace",
+                        target_type=SOURCE_LIVE, target_id=blocked_mid,
+                        detail=f"直播弹幕拦截留痕（room_id={room_id}, status={status}）",
+                    )
+                    logger.info("live_dm_blocked room_id=%s uid=%s mid=%s status=%s",
+                                room_id, uid, blocked_mid, status)
+                except Exception as exc:
+                    # 留痕失败不得影响拦截本身：仍然拒绝该条弹幕
+                    logger.warning("live_dm_blocked_trace_failed room_id=%s uid=%s err=%s",
+                                   room_id, uid, exc)
+                await ws.send_json({"type": "blocked", "status": status, "audit": audit})
                 continue
             with db_cursor() as cur:
                 cur.execute(
                     "INSERT INTO live_messages (room_id, user_id, content, status) VALUES (?,?,?,?)",
-                    (room_id, uid, content, audit["status"]),
+                    (room_id, uid, content, status),
                 )
                 mid = cur.lastrowid
                 cur.execute(
@@ -319,7 +485,20 @@ async def _msg_worker(ws: WebSocket, room_id: int, uid: int, queue: asyncio.Queu
                                audit.get("review_label", audit.get("label", "")),
                                audit.get("review_risk", "mid"))
                 saved["needs_review"] = True
-            await _broadcast_async(room_id, {"type": "message", "message": saved})
+            if status in VISIBLE_STATUSES:
+                # 仅放行内容才广播给房间内其他连接
+                await _broadcast_async(room_id, {"type": "message", "message": saved})
+            else:
+                # 待审/折叠：只提示发送者本人，不广播（不暴露命中词条/类别）
+                await ws.send_json({
+                    "type": "pending",
+                    "status": status,
+                    "message": PENDING_NOTICE,
+                    "audit": {
+                        "status": status,
+                        "needs_review": bool(audit.get("needs_review")),
+                    },
+                })
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -355,10 +534,11 @@ async def live_ws(ws: WebSocket, room_id: int, token: str = ""):
             return
         info = {"username": urow["username"], "nickname": urow["nickname"]}
     with db_cursor() as cur:
+        # 历史弹幕严格白名单：blocked/banned 虽已入库留痕，但绝不下发给任何观众。
         cur.execute(
             """SELECT m.id, m.content, m.status, m.created_at, u.nickname, u.username
                FROM live_messages m JOIN users u ON m.user_id = u.id
-               WHERE m.room_id=? AND m.status NOT IN ('blocked','banned')
+               WHERE m.room_id=? AND m.status IN ('visible','warned')
                ORDER BY m.id DESC LIMIT 50""",
             (room_id,),
         )

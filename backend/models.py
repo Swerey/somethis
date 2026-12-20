@@ -42,11 +42,15 @@ STATUS_FOLDED = "folded"
 STATUS_BLOCKED = "blocked"
 STATUS_WARNED = "warned"
 STATUS_BANNED = "banned"
+# deleted:  作者主动删除（软删除，数据处理与不展示，可从举报/审计记录追溯）
+STATUS_DELETED = "deleted"
 
 # ---- 视频状态 ----
 STATUS_VIDEO_PENDING = "pending"
 STATUS_VIDEO_APPROVED = "approved"
 STATUS_VIDEO_REJECTED = "rejected"
+# offline:  作者主动下架（软下架，不再进入公开列表与详情，作者可重新上架）
+STATUS_VIDEO_OFFLINE = "offline"
 
 # ---- 用户状态 ----
 USER_STATUS_ACTIVE = "active"
@@ -59,6 +63,11 @@ SOURCE_VIDEO_COMMENT = "video_comment"
 SOURCE_DANMAKU = "danmaku"
 SOURCE_VIDEO = "videos"
 SOURCE_LIVE = "live"
+# 直播开播标题待审（P0-2c 收尾）：标题在房间创建前就被审核拒绝/降级待审时的留痕来源。
+# 与 SOURCE_LIVE（直播弹幕，实体表 live_messages）严格区分：该来源没有可恢复的房间/
+# 消息实体（source_id 固定为 0），因此 admin 侧不存在 _BAN_TARGET / _RESTORE_TARGET
+# 映射，处置时只标记 review_queue 状态与结论，不做任何内容表 UPDATE。
+SOURCE_LIVE_TITLE = "live_room_title"
 
 # ---- 风险等级 ----
 RISK_HIGH = "high"

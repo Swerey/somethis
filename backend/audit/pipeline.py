@@ -172,7 +172,39 @@ def _base_result():
         "review_label": "",
         "review_risk": "",
         "message": "内容正常",
+        # P1-2 六：审核服务是否降级。默认 False，仅 _degraded_pending_result 置 True，
+        # 供前端明确区分“模型判待审”与“识别服务不可用导致待审”。
+        "degraded": False,
     }
+
+
+def _degraded_pending_result(source_type: str, source_id: int, user_id: int) -> dict:
+    """P0-1：识别服务不可用且本地规则未命中时的降级结果（fail-closed，暂缓待审）。
+
+    不再默认放行：
+    - status 置为 STATUS_FOLDED（沿用现有内容状态口径，暂不对外展示）
+    - needs_review=True，调用方据此写入 review_queue 交人工复核，
+      管理员 review_clear 后经 _restore_content 恢复可见
+    - 不调用 _recover_credit（内容未通过审核，不恢复信用分）
+    """
+    result = _base_result()
+    result.update(
+        status=STATUS_FOLDED,
+        label="待审核",
+        risk_level="mid",
+        action="暂缓待审",
+        needs_review=True,
+        review_label="待审核",
+        review_risk="mid",
+        message="识别服务暂不可用，内容已暂缓待审，人工复核通过后展示",
+        degraded=True,
+    )
+    write_audit_log(action="audit_degraded_pending", target_type=source_type,
+                    target_id=source_id,
+                    detail="识别服务不可用且本地规则未命中，内容暂缓待审（fail-closed）")
+    logger.warning("audit_service_offline source_type=%s source_id=%s user_id=%s, "
+                   "fallback=pending_review", source_type, source_id, user_id)
+    return result
 
 
 def _apply_dict_hit(text, user_id, source_type, source_id, label, risk, words) -> dict:
@@ -251,8 +283,10 @@ def audit_text(text: str, user_id: int, source_type: str = "posts", source_id: i
     返回 dict: {status, label, risk_level, action, matched_words, model_hit, model_latency,
                 confidence, needs_review, review_label, review_risk, message}
     - status: visible / folded / blocked / warned
-    - action: 放行 / 拦截 / 折叠 / 提示 / 放行（存疑上报）
+    - action: 放行 / 拦截 / 折叠 / 提示 / 放行（存疑上报） / 暂缓待审
     - needs_review: 模型判非正常但未达直接拦截条件，内容按 visible 放行并应上报管理端
+    - P0-1：识别服务不可用且本地规则未命中时 status=folded、action=暂缓待审、
+      needs_review=True（fail-closed，内容暂不展示，待人工复核）
     """
     text = (text or "").strip()
     if not text:
@@ -276,12 +310,8 @@ def audit_text(text: str, user_id: int, source_type: str = "posts", source_id: i
             logger.warning("audit_service_offline fallback=local_rule hit=%s source_type=%s source_id=%s",
                            label, source_type, source_id)
             return result
-        result = _base_result()
-        result.update(message="识别服务暂不可用，本地规则未命中，已按放行处理")
-        logger.warning("audit_service_offline source_type=%s source_id=%s user_id=%s, fallback pass",
-                       source_type, source_id, user_id)
-        _recover_credit(user_id)
-        return result
+        # P0-1：识别服务不可用且本地规则未命中 → 暂缓待审（fail-closed），不再按放行处理
+        return _degraded_pending_result(source_type, source_id, user_id)
 
     return _apply_model_item(text, user_id, source_type, source_id,
                              resp["results"][0], resp.get("latency_ms"))
@@ -318,7 +348,7 @@ def audit_batch(texts: list, user_id: int, source_type: str = "posts", source_id
             label, risk, words = dict_hits[i]
             results[i] = _apply_dict_hit(t, user_id, source_type, source_id, label, risk, words)
             continue
-        # 未命中词典：按模型结果处置；模型不可用时容错放行
+        # 未命中词典：按模型结果处置；模型不可用时暂缓待审（P0-1 fail-closed）
         found = False
         if resp is not None:
             for k, (idx, _t) in enumerate(unmatched):
@@ -338,10 +368,8 @@ def audit_batch(texts: list, user_id: int, source_type: str = "posts", source_id
                                label, source_type, source_id)
                 results[i] = result
                 continue
-            result = _base_result()
-            result.update(message="识别服务暂不可用，本地规则未命中，已按放行处理")
-            _recover_credit(user_id)
-            results[i] = result
+            # P0-1：批量模型不可用且本地规则未命中 → 逐条暂缓待审（fail-closed），不再按放行处理
+            results[i] = _degraded_pending_result(source_type, source_id, user_id)
     return results
 
 

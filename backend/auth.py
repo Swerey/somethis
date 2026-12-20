@@ -3,6 +3,7 @@ import hashlib
 import os
 import secrets
 import time
+from datetime import datetime
 
 import jwt
 from fastapi import Depends, HTTPException, Header
@@ -68,6 +69,18 @@ def decode_token(token: str) -> dict:
         raise HTTPException(status_code=401, detail="无效的登录凭证")
 
 
+def _ban_expired(banned_until: str) -> bool:
+    """限时封禁是否已到期；banned_until 为空视为永久封禁"""
+    until = (banned_until or "").strip()
+    if not until:
+        return False
+    try:
+        deadline = datetime.strptime(until[:19], "%Y-%m-%d %H:%M:%S")
+    except Exception:
+        return False
+    return datetime.now() >= deadline
+
+
 def get_current_user(authorization: str = Header(default="")):
     """FastAPI 依赖：从 Authorization: Bearer xxx 解析当前用户"""
     if not authorization.startswith("Bearer "):
@@ -82,7 +95,15 @@ def get_current_user(authorization: str = Header(default="")):
         raise HTTPException(status_code=401, detail="用户不存在")
     user = dict(row)
     if user.get("status") == "banned":
-        raise HTTPException(status_code=403, detail="账号已被封禁")
+        # 限时封禁到期自动解封，避免被封用户在封禁期满后仍需人工处理
+        if _ban_expired(user.get("banned_until")):
+            with db_cursor() as cur:
+                cur.execute("UPDATE users SET status='active', banned_until=NULL WHERE id=?",
+                            (uid,))
+            user["status"] = "active"
+            user["banned_until"] = None
+        else:
+            raise HTTPException(status_code=403, detail="账号已被封禁")
     return user
 
 
@@ -99,6 +120,46 @@ def get_current_user_even_banned(authorization: str = Header(default="")):
     if row is None:
         raise HTTPException(status_code=401, detail="用户不存在")
     return dict(row)
+
+
+def get_optional_user(authorization: str = Header(default="")):
+    """FastAPI 依赖：可选登录用户（供匿名可访问的只读接口使用）
+
+    与 get_current_user 的区别是不阻断请求：
+    - 未携带 Authorization 头或 token 为空：返回 None，按匿名处理；
+    - token 无效、过期或对应用户不存在：返回 None，不抛 401；
+    - 解析成功：返回用户 dict；处于封禁期（未到期）的账号按匿名处理，不抛 403。
+    """
+    if not authorization.startswith("Bearer "):
+        return None
+    token = authorization[7:].strip()
+    if not token:
+        return None
+    try:
+        payload = decode_token(token)
+    except HTTPException:
+        return None
+    try:
+        uid = int(payload.get("sub", 0))
+    except (TypeError, ValueError):
+        return None
+    with db_cursor() as cur:
+        cur.execute("SELECT * FROM users WHERE id=?", (uid,))
+        row = cur.fetchone()
+    if row is None:
+        return None
+    user = dict(row)
+    if user.get("status") == "banned":
+        # 限时封禁到期自动解封（与 get_current_user 行为一致）；未到期则按匿名处理
+        if _ban_expired(user.get("banned_until")):
+            with db_cursor() as cur:
+                cur.execute("UPDATE users SET status='active', banned_until=NULL WHERE id=?",
+                            (uid,))
+            user["status"] = "active"
+            user["banned_until"] = None
+        else:
+            return None
+    return user
 
 
 def require_admin(user=Depends(get_current_user)):
