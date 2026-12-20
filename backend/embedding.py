@@ -25,6 +25,25 @@ from db import db_cursor
 
 logger = logging.getLogger("embedding")
 
+# 索引内 source_type 的帖类口径：现行写入用复数 "posts"（与 models.SOURCE_POST、
+# violations.source_type 一致），历史索引里是单数 "post"。
+# 这里不 import search_index，避免与 search_index 对 embedding 的延迟导入互相牵扯。
+_POST_TYPES = ("posts", "post")
+_OK_STATUS = {"posts": "visible", "post": "visible",
+              "video": "approved", "live": "live"}
+
+
+def _canon_post(source_type: str) -> str:
+    """写入侧规范化：帖子统一落复数口径。"""
+    st = (source_type or "").strip().lower()
+    return "posts" if st == "post" else st
+
+
+def _types_of(source_type: str) -> list:
+    """把任意口径展开成索引/向量表里可能存在的取值集合（兼容历史单数）。"""
+    st = (source_type or "").strip().lower()
+    return list(_POST_TYPES) if st in _POST_TYPES else [st]
+
 # 模型目录不再硬编码：由 config.MODEL_DIR 统一解析
 # （环境变量 SOMEWHERE_MODEL_DIR / BGE_MODEL_DIR 优先 → 项目根 models/bge-small-zh-v1.5 → 历史路径兜底）
 # bge 中文模型的检索指令前缀，查询侧必须带、文档侧不能带
@@ -128,12 +147,14 @@ def _load_index_rows(source_type: str = "all"):
     sql = ("SELECT source_type, source_id, title, snippet, category, status "
            "FROM search_index")
     params = []
-    cond = ("((source_type='post' AND status='visible')"
+    # 帖子按兼容集合匹配：复数（现行写入）+ 单数（历史索引）
+    cond = ("((source_type IN ('posts', 'post') AND status='visible')"
             " OR (source_type='video' AND status='approved')"
             " OR (source_type='live' AND status='live'))")
     if source_type and source_type != "all":
-        sql += " WHERE source_type=? AND " + cond
-        params.append(source_type)
+        types = _types_of(source_type)
+        sql += " WHERE source_type IN (%s) AND " % ",".join("?" * len(types)) + cond
+        params.extend(types)
     else:
         sql += " WHERE " + cond
     with db_cursor() as cur:
@@ -148,17 +169,26 @@ def rebuild_vectors(source_type: str = "all") -> dict:
         return {"total": 0, "encoded": 0, "skipped": 0}
 
     with db_cursor() as cur:
-        old = {(r["source_type"], r["source_id"]): r["content_hash"]
-               for r in cur.execute(
-                   "SELECT source_type, source_id, content_hash FROM semantic_vectors"
-                   " WHERE dim > 0"
-               ).fetchall()}
+        raw_old = {(r["source_type"], r["source_id"]): r["content_hash"]
+                   for r in cur.execute(
+                       "SELECT source_type, source_id, content_hash FROM semantic_vectors"
+                       " WHERE dim > 0"
+                   ).fetchall()}
+        # 同一帖子若同时存在复数与历史单数两条向量，删掉单数那条，避免召回重复
+        for (st, sid) in list(raw_old):
+            if st == "post" and ("posts", sid) in raw_old:
+                cur.execute(
+                    "DELETE FROM semantic_vectors WHERE source_type='post' AND source_id=?",
+                    (sid,))
+                raw_old.pop((st, sid), None)
+    # 历史单数口径折算成复数后再比对，命中即跳过重编码（不因口径不同白算一遍）
+    old = {(_canon_post(st), sid): h for (st, sid), h in raw_old.items()}
 
     todo, skipped = [], 0
     for r in rows:
         text = _doc_text(r)
         h = _hash(text)
-        if old.get((r["source_type"], r["source_id"])) == h:
+        if old.get((_canon_post(r["source_type"]), r["source_id"])) == h:
             skipped += 1
             continue
         todo.append((r, text, h))
@@ -168,43 +198,63 @@ def rebuild_vectors(source_type: str = "all") -> dict:
         vecs = _encode([t for _, t, _ in todo], is_query=False)
         with db_cursor() as cur:
             for (r, _t, h), v in zip(todo, vecs):
+                st = _canon_post(r["source_type"])
+                types = _types_of(st)
+                # 先清同 id 的历史单数行，保证同一帖子在向量表里只有一条
+                cur.execute(
+                    "DELETE FROM semantic_vectors WHERE source_type IN (%s)"
+                    " AND source_id=?" % ",".join("?" * len(types)),
+                    types + [r["source_id"]])
                 cur.execute(
                     "INSERT OR REPLACE INTO semantic_vectors"
                     "(source_type, source_id, dim, vec, content_hash, updated_at)"
                     " VALUES(?,?,?,?,?,datetime('now','localtime'))",
-                    (r["source_type"], r["source_id"], int(v.shape[0]),
+                    (st, r["source_id"], int(v.shape[0]),
                      v.astype(np.float32).tobytes(), h),
                 )
             # 清理已从索引消失的条目（SQLite 不支持行值 NOT IN 列表，用 Python 算差集）
-            alive = {(r["source_type"], r["source_id"]) for r in rows}
+            alive = {(_canon_post(r["source_type"]), r["source_id"]) for r in rows}
             for k in old:
                 if k not in alive:
+                    types = _types_of(k[0])
                     cur.execute(
-                        "DELETE FROM semantic_vectors WHERE source_type=? AND source_id=?",
-                        k)
+                        "DELETE FROM semantic_vectors WHERE source_type IN (%s)"
+                        " AND source_id=?" % ",".join("?" * len(types)),
+                        types + [k[1]])
         encoded = len(todo)
     invalidate_cache()
     return {"total": len(rows), "encoded": encoded, "skipped": skipped}
 
 
 def sync_one(source_type: str, source_id: int) -> None:
-    """单条增量同步：只重编码这一条，失败不影响主业务。"""
+    """单条增量同步：只重编码这一条，失败不影响主业务。
+
+    帖子统一落复数口径；读索引、删旧向量都按兼容集合匹配，
+    所以索引里还是历史单数 "post" 时也能正常同步并把该条升级为复数。
+    """
     try:
         ensure_vec_schema()
+        source_type = _canon_post(source_type)
+        types = _types_of(source_type)
+        in_clause = "source_type IN (%s)" % ",".join("?" * len(types))
         with db_cursor() as cur:
             row = cur.execute(
                 "SELECT source_type, source_id, title, snippet, category, status"
-                " FROM search_index WHERE source_type=? AND source_id=?",
-                (source_type, source_id),
+                " FROM search_index WHERE " + in_clause + " AND source_id=?",
+                types + [source_id],
             ).fetchone()
             if not row or row["status"] not in ("visible", "approved", "live"):
                 cur.execute(
-                    "DELETE FROM semantic_vectors WHERE source_type=? AND source_id=?",
-                    (source_type, source_id))
+                    "DELETE FROM semantic_vectors WHERE " + in_clause + " AND source_id=?",
+                    types + [source_id])
                 invalidate_cache()
                 return
             row = dict(row)
             text, h = _doc_text(row), _hash(_doc_text(row))
+            # 先清同 id 的历史单数行，避免与将要写入的复数行并存
+            cur.execute(
+                "DELETE FROM semantic_vectors WHERE " + in_clause + " AND source_id=?",
+                types + [source_id])
             cur.execute(
                 "INSERT OR REPLACE INTO semantic_vectors"
                 "(source_type, source_id, dim, vec, content_hash, updated_at)"
@@ -216,8 +266,8 @@ def sync_one(source_type: str, source_id: int) -> None:
             cur.execute(
                 "UPDATE semantic_vectors SET dim=?, vec=?, content_hash=?,"
                 " updated_at=datetime('now','localtime')"
-                " WHERE source_type=? AND source_id=?",
-                (int(v.shape[0]), v.tobytes(), h, source_type, source_id),
+                " WHERE " + in_clause + " AND source_id=?",
+                (int(v.shape[0]), v.tobytes(), h) + tuple(types) + (source_id,),
             )
         invalidate_cache()
     except Exception as e:
@@ -227,10 +277,12 @@ def sync_one(source_type: str, source_id: int) -> None:
 def remove_vector(source_type: str, source_id: int) -> None:
     try:
         ensure_vec_schema()
+        types = _types_of(_canon_post(source_type))
         with db_cursor() as cur:
             cur.execute(
-                "DELETE FROM semantic_vectors WHERE source_type=? AND source_id=?",
-                (source_type, source_id))
+                "DELETE FROM semantic_vectors WHERE source_type IN (%s) AND source_id=?"
+                % ",".join("?" * len(types)),
+                types + [source_id])
         invalidate_cache()
     except Exception as e:
         logger.warning("向量删除失败 %s/%s: %s", source_type, source_id, e)
@@ -309,7 +361,7 @@ def semantic_search(q: str, source_type: str = "all", size: int = 10,
     for i in order:
         if float(scores[i]) < floor:
             break
-        if source_type and source_type != "all" and types[i] != source_type:
+        if source_type and source_type != "all" and types[i] not in _types_of(source_type):
             continue
         picked.append((ids[i], float(scores[i])))
         if len(picked) >= max(size * 3, 60):
@@ -328,19 +380,30 @@ def semantic_search(q: str, source_type: str = "all", size: int = 10,
     rows = []
     with db_cursor() as cur:
         for st, sid_list in by_type.items():
+            # 向量表里的 st 可能仍是历史单数，索引里可能已是复数，按兼容集合回表
+            st_types = _types_of(st)
             sql = ("SELECT source_type, source_id, title, snippet, url, cover, category,"
                    " author, status, created_at FROM search_index"
-                   " WHERE source_type=? AND source_id IN (%s)"
-                   % ",".join("?" * len(sid_list)))
-            rows += [dict(r) for r in cur.execute(sql, [st] + sid_list).fetchall()]
+                   " WHERE source_type IN (%s) AND source_id IN (%s)"
+                   % (",".join("?" * len(st_types)),
+                      ",".join("?" * len(sid_list))))
+            rows += [dict(r) for r in cur.execute(sql, st_types + sid_list).fetchall()]
 
-    ok_status = {"post": "visible", "video": "approved", "live": "live"}
-    items = []
+    items, seen = [], set()
     for r in rows:
-        if r["status"] != ok_status.get(r["source_type"]):
+        if r["status"] != _OK_STATUS.get(r["source_type"]):
             continue
-        r["score"] = round(cand.get(f'{r["source_type"]}|{r["source_id"]}', 0.0) * 100, 2)
-        r["similarity"] = round(cand.get(f'{r["source_type"]}|{r["source_id"]}', 0.0), 4)
+        if (r["source_type"], r["source_id"]) in seen:
+            continue
+        seen.add((r["source_type"], r["source_id"]))
+        key = f'{r["source_type"]}|{r["source_id"]}'
+        sim = cand.get(key)
+        if sim is None:
+            # 索引与向量口径一复一单时的回退取分（同一帖子，id 不会变）
+            sim = cand.get(f'posts|{r["source_id"]}',
+                           cand.get(f'post|{r["source_id"]}', 0.0))
+        r["score"] = round(sim * 100, 2)
+        r["similarity"] = round(sim, 4)
         items.append(r)
     items.sort(key=lambda r: -r["score"])
 

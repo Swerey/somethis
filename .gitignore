@@ -20,6 +20,7 @@ recognizer/outputs/
 # --- 训练数据与用户上传 ---
 datasets/
 uploads/
+static/videos/
 
 # --- 运行时产物 ---
 temp/
@@ -28,6 +29,8 @@ workspace/
 __pycache__/
 *.pyc
 .pytest_cache/
+# 服务启动/异常日志（项目根目录实测会生成）
+temp_srv*.log
 
 # --- IDE ---
 .idea/

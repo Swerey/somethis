@@ -22,10 +22,33 @@ _WORD = re.compile(r"[A-Za-z0-9]+")
 _PUNCT = re.compile(r"[^\w\u4e00-\u9fff]+")
 
 # 允许被搜索的内容类型 -> 业务表
-SOURCE_POST = "post"
+# 索引内 source_type 统一写复数口径（与 models.SOURCE_POST="posts"、
+# violations.source_type 对齐）；历史索引里帖子曾写单数 "post"，
+# 这里保留为兼容别名，只用于「读」与「删除」，不再写入。
+SOURCE_POST = "posts"
+SOURCE_POST_LEGACY = "post"
 SOURCE_VIDEO = "video"
 SOURCE_LIVE = "live"
-ALL_SOURCES = (SOURCE_POST, SOURCE_VIDEO, SOURCE_LIVE)
+# 对外（前端 type 参数 / 路由白名单）仍沿用单数 post，避免破坏既有接口
+ALL_SOURCES = ("post", SOURCE_VIDEO, SOURCE_LIVE)
+
+
+def canon_source(source_type: str) -> str:
+    """写入侧规范化：帖子统一落复数口径，其余类型原样返回。"""
+    st = (source_type or "").strip().lower()
+    return SOURCE_POST if st == SOURCE_POST_LEGACY else st
+
+
+def index_types(source_type: str) -> tuple:
+    """把任意口径的 source_type 展开成索引里可能存在的取值集合。
+
+    'post' / 'posts' 都代表帖子，需同时命中历史单数与新复数记录；
+    other 类型只有一个取值。
+    """
+    st = (source_type or "").strip().lower()
+    if st in (SOURCE_POST, SOURCE_POST_LEGACY):
+        return (SOURCE_POST, SOURCE_POST_LEGACY)
+    return (st,)
 
 
 # 查询侧停用词：疑问/请求/口语词不参与召回与打分。否则「库里为什么三分这么准」
@@ -120,12 +143,16 @@ def ensure_schema() -> None:
 
 
 def remove(source_type: str, source_id: int) -> None:
-    """删除一条索引记录（内容下线/删除时调用）。"""
+    """删除一条索引记录（内容下线/删除时调用）。
+
+    删除时按兼容集合匹配：历史单数 "post" 与复数 "posts" 一并清掉，
+    避免口径切换后旧记录残留成幽灵结果。
+    """
+    types = index_types(source_type)
+    sql = ("DELETE FROM search_index WHERE source_type IN (%s) AND source_id=?"
+           % ",".join("?" * len(types)))
     with db_cursor() as cur:
-        cur.execute(
-            "DELETE FROM search_index WHERE source_type=? AND source_id=?",
-            (source_type, int(source_id)),
-        )
+        cur.execute(sql, list(types) + [int(source_id)])
     _vec_hook("remove", source_type, source_id)
 
 
@@ -142,8 +169,17 @@ def upsert(
     created_at: str = "",
     snippet_len: int = 80,
 ) -> None:
-    """新增或更新一条索引（先删后插，保证唯一）。"""
+    """新增或更新一条索引（先删后插，保证唯一）。
+
+    写入侧统一用 canon_source 规范化：帖子落复数 "posts"；
+    先按兼容集合删除，历史上写成单数 "post" 的同一条会被顺手升级，
+    不会因为口径不同而在索引里留下两条。
+    """
     ensure_schema()
+    source_type = canon_source(source_type)
+    types = index_types(source_type)
+    delete_sql = ("DELETE FROM search_index WHERE source_type IN (%s) AND source_id=?"
+                  % ",".join("?" * len(types)))
     body = body or ""
     snippet = _PUNCT.sub(" ", body).strip()
     if len(snippet) > snippet_len:
@@ -152,10 +188,7 @@ def upsert(
         snippet = _PUNCT.sub(" ", title or "").strip()[:snippet_len]
     try:
         with db_cursor() as cur:
-            cur.execute(
-                "DELETE FROM search_index WHERE source_type=? AND source_id=?",
-                (source_type, int(source_id)),
-            )
+            cur.execute(delete_sql, list(types) + [int(source_id)])
             cur.execute(
                 "INSERT INTO search_index (source_type, source_id, title_tok, body_tok,"
                 " title, snippet, url, cover, category, author, status, created_at)"
@@ -268,15 +301,17 @@ def search(
         " author, status, created_at FROM search_index WHERE search_index MATCH ?"
     )
     # 状态白名单：索引里可能残留 folded 帖子 / pending+rejected 视频
+    # 帖子同时匹配复数（现行写入口径）与单数（历史记录），否则老索引会整批漏召回
     filter_sql = (
-        " AND ((source_type = 'post' AND status = 'visible')"
+        " AND ((source_type IN ('posts', 'post') AND status = 'visible')"
         " OR (source_type = 'video' AND status = 'approved')"
         " OR (source_type = 'live' AND status = 'live'))"
     )
     filter_params = []
     if source_type and source_type != "all":
-        filter_sql = " AND source_type = ?"
-        filter_params = [source_type]
+        _types = index_types(source_type)
+        filter_sql = " AND source_type IN (%s)" % ",".join("?" * len(_types))
+        filter_params = list(_types)
 
     rows, matched_mode = [], "strong"
     for expr, mode in ((strong_expr, "strong"), (weak_expr, "weak")):
@@ -356,7 +391,7 @@ def rebuild_all() -> dict:
 
     global _BULK_MODE
     _BULK_MODE = True
-    stats = {"post": 0, "video": 0, "live": 0}
+    stats = {SOURCE_POST: 0, SOURCE_VIDEO: 0, SOURCE_LIVE: 0}
     for r in post_rows:
         upsert(
             SOURCE_POST, r["id"], r["title"],
@@ -364,7 +399,7 @@ def rebuild_all() -> dict:
             url=f"post.html?id={r['id']}", category=r["category"] or "",
             author=r["nickname"] or "", status="visible", created_at=r["created_at"] or "",
         )
-        stats["post"] += 1
+        stats[SOURCE_POST] += 1
     for r in video_rows:
         upsert(
             SOURCE_VIDEO, r["id"], r["title"], body=r["description"] or "",
