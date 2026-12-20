@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
@@ -6,7 +6,7 @@
 <title>首页 - SomeWhere社区</title>
 <meta name="description" content="SomeWhere社区首页：主页推荐轮播、热门帖子、视频、直播间与社区动态聚合展示。">
 
-<link rel="stylesheet" href="common.css?v=20261029">
+<link rel="stylesheet" href="common.css?v=20261219a">
 
 <!-- 批次B-4：首屏关键样式内联（外部 common.css 加载后接管，避免 FOUC） -->
 <style>
@@ -48,10 +48,9 @@ a:hover { color: var(--primary-hover); }
 .logo { font-size: 20px; font-weight: 900; color: #fafcff; letter-spacing: 2px; text-shadow: 0 0 8px rgba(255,255,255,.22); }
 .logo small { font-size: 11px; color: var(--fg-3); font-weight: 400; margin-left: 6px; }
 .nav-search { flex: 1; max-width: 360px; display: flex; }
-.nav-search input { flex: 1; background: #1c1f24; border: 1px solid #4a4f58; border-radius: var(--radius-sm) 0 0 8px; color: var(--border-soft); padding: 7px 12px; font-size: 13px; outline: none; }
-.nav-search input:focus { border-color: #ffffff; }
-.nav-search button { background: #ffffff; border: 1px solid #ffffff; border-radius: 0 8px 8px 0; color: var(--primary-hover); padding: 7px 16px; font-size: 13px; cursor: pointer; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }
-.nav-search button:hover { background: var(--border-strong); }
+/* 输入框外观统一由 ui.js 注入（跨页面一致），此处只保留按钮样式 */
+@media (max-width: 720px) { .nav-search { flex: 1; min-width: 0; } }
+
 .nav-right { margin-left: auto; display: flex; align-items: center; gap: var(--gap); font-size: 13px; }
 .nav-right .user { display: flex; align-items: center; gap: 12px; }
 .nav-right .user > *, .nav-right .btn { flex-shrink: 0; white-space: nowrap; }
@@ -278,7 +277,8 @@ table.grid th { color: var(--fg-2); font-weight: 600; background: var(--bg-soft)
   position: relative;
   width: 100%;
   aspect-ratio: 16 / 7;
-  max-height: 420px;
+  /* 修复（第三项补充）：AI 对话卡片前移后轮播被下推，原 420px 上限使轮播 bottom 767 越出 714 视口 53px，限高 300 让轮播与指示器完整进首屏。 */
+  max-height: 300px;
   border-radius: var(--radius);
   overflow: hidden;
   background: #1a1c1e;
@@ -381,6 +381,62 @@ table.grid th { color: var(--fg-2); font-weight: 600; background: var(--bg-soft)
   display: none;
 }
 
+/* ===== 智能入口：检索结果与对话依据 ===== */
+.sr-head { display: flex; align-items: center; gap: 8px; padding: 10px 2px 14px;
+  font-size: 13px; color: var(--fg-2); }
+.sr-mode { font-size: 11px; padding: 3px 8px; border-radius: 999px;
+  background: #ffffff; color: #0d0f12; font-weight: 600; }
+.sr-item { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px;
+  border: 1px solid #2a2e35; border-radius: 10px; margin-bottom: 8px;
+  text-decoration: none; color: inherit; transition: border-color .15s, background .15s; }
+.sr-item:hover { border-color: #ffffff; background: #1a1d22; }
+.sr-badge { flex: none; font-size: 11px; line-height: 1; padding: 4px 7px; border-radius: 6px;
+  border: 1px solid #4a4f58; color: var(--fg-2); margin-top: 1px; }
+.sr-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.sr-title { font-size: 14px; font-weight: 600; color: var(--fg-1); line-height: 1.45; }
+.sr-snip { font-size: 12px; color: var(--fg-3); line-height: 1.5;
+  overflow: hidden; text-overflow: ellipsis; display: -webkit-box;
+  -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.ai-card { border-color: #4a4f58; margin-bottom: 14px; }
+.ai-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.ai-badge { font-size: 11px; padding: 3px 8px; border-radius: 999px;
+  background: #ffffff; color: #0d0f12; font-weight: 600; }
+.ai-q { font-size: 14px; font-weight: 600; color: var(--fg-1); }
+.ai-note { font-size: 13px; color: var(--fg-2); line-height: 1.6; }
+.ai-sub { font-size: 12px; color: var(--fg-3); margin-top: 8px; }
+/* P1-2 一：首页 AI 对话（真实 SSE 对话，不再是占位文案） */
+.ai-thread { max-height: 160px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;
+  padding: 2px 2px 6px; margin-bottom: 10px; }
+.ai-msg { display: flex; gap: 8px; align-items: flex-start; }
+.ai-msg.user { flex-direction: row-reverse; }
+.ai-avatar { width: 26px; height: 26px; border-radius: 50%; flex: 0 0 26px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 11px; font-weight: 600; background: #2a2e35; color: var(--fg-2); }
+.ai-msg.user .ai-avatar { background: #ffffff; color: #0d0f12; }
+.ai-bubble { font-size: 13px; line-height: 1.7; color: var(--fg-1);
+  background: #1a1d22; border: 1px solid #2f343c; border-radius: 10px;
+  padding: 8px 11px; white-space: pre-wrap; word-break: break-word; max-width: 78%; }
+.ai-msg.user .ai-bubble { background: #23272e; }
+.ai-think { color: var(--fg-3); }
+.ai-evidence { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; }
+.ai-ev-title { font-size: 12px; color: var(--fg-3); }
+.ai-ev-item { display: flex; gap: 8px; align-items: flex-start; text-decoration: none;
+  padding: 5px 8px; border: 1px solid #2f343c; border-radius: 8px; }
+.ai-ev-item:hover { border-color: #4a4f58; background: #1a1d22; }
+.ai-ev-idx { font-size: 11px; color: var(--fg-3); flex: 0 0 14px; }
+.ai-ev-body { display: flex; flex-direction: column; min-width: 0; }
+.ai-ev-t { font-size: 12px; color: var(--fg-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-ev-m { font-size: 11px; color: var(--fg-3); }
+.ai-compose { display: flex; gap: 8px; align-items: center; }
+.ai-compose input { flex: 1; min-width: 0; background: #14171c; color: var(--fg-1);
+  border: 1px solid #2f343c; border-radius: 8px; padding: 8px 10px; font-size: 13px; }
+.ai-compose input:focus { outline: none; border-color: #4a4f58; }
+.ai-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.ai-status { font-size: 12px; color: var(--fg-3); margin-top: 6px; min-height: 16px; }
+.ai-status.warn { color: #d6a23b; }
+.ai-status.err { color: #d96a6a; }
+.ai-link { font-size: 12px; color: #7fb3ff; text-decoration: none; }
+
 </style>
 </head>
 <body>
@@ -388,6 +444,10 @@ table.grid th { color: var(--fg-2); font-weight: 600; background: var(--bg-soft)
 
 <div class="page">
   <div class="main-col">
+    <!-- 修复（第一项补充）：AI 对话区上移到轮播之前，
+         之前它排在轮播+tab+发布入口之后，#hcInput/#hcSend 落在 714px 视口首屏外约 80px，
+         首屏只看到搜索框，仍等于“进首页不能直接提问”。 -->
+    <div id="aiBox" class="ai-mount"></div>
     <div class="carousel" id="carousel" style="display:none">
       <div class="carousel-track" id="carouselTrack"></div>
       <button class="carousel-arrow left" id="carouselPrev" aria-label="上一张"><svg class="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg></button>
@@ -401,6 +461,7 @@ table.grid th { color: var(--fg-2); font-weight: 600; background: var(--bg-soft)
     <div class="publish-entry">
       <a href="publish.html" class="btn primary" data-icon="post">发布帖子</a>
       <a href="publish.html?tab=video" class="btn" data-icon="upload">上传视频</a>
+      <a href="agent.html" class="btn" data-icon="comment">AI 助手</a>
     </div>
     <div id="feed"><div class="empty-tip">加载中...</div></div>
   </div>
@@ -431,15 +492,16 @@ table.grid th { color: var(--fg-2); font-weight: 600; background: var(--bg-soft)
 
 <div class="marquee-wrap"><div class="marquee-inner" id="marquee"></div></div>
 
-<script src="icons.js?v=20261029"></script>
-<script src="api.js?v=20261029"></script>
-<script src="ui.js?v=20261029"></script>
+<script src="icons.js?v=20261218f"></script>
+<script src="api.js?v=20261031"></script>
+<script src="ui.js?v=20261218e"></script>
 <script>
 renderNav('index');
 const params = new URLSearchParams(location.search);
 const cat = params.get('cat') || '推荐';
 let tab = params.get('tab') || 'latest';
 const q = (params.get('q') || '').trim();
+const qMode = (params.get('mode') || '').trim();
 applyTabUI();
 
 /** 纯前端切换 最新/精华热榜：不刷新页面、保留滚动位置，仅同步 URL 参数 */
@@ -486,7 +548,6 @@ async function fetchFeedPage(page, reset) {
   postsRes.items.forEach(p => items.push({ kind: 'post', ...p }));
   videosRes.items.forEach(v => items.push({ kind: 'video', ...v }));
   items.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
-  if (q) items = items.filter(it => (it.title + ' ' + (it.content || '') + ' ' + (it.description || '')).toLowerCase().includes(q.toLowerCase()));
   if (reset) {
     el._all = [];
     feedTotal = Math.max(postsRes.total || 0, videosRes.total || 0);
@@ -498,6 +559,360 @@ async function fetchFeedPage(page, reset) {
   feedPage = page;
   if (!all.length) { renderEmpty(el, '暂无内容，去发一帖吧'); return; }
   el.innerHTML = all.map(it => it.kind === 'post' ? postCard(it) : videoCard(it)).join('');
+}
+
+/* ===== 单输入框智能入口 =====
+   带 q 时不再对已加载列表做字符串过滤（那样只能命中当前页、分页与总数都会失真），
+   改为直接请求 /api/search/smart，由后端统一判定意图并返回对应结果：
+   - 搜索态：跨帖子/视频/直播的相关内容列表
+   - 对话态：调用 POST /api/agent/chat 真实作答（SSE 流式），依据仍取自站内检索 */
+const SR_TYPE = { post: '帖子', video: '视频', live: '直播' };
+
+/* ===== P1-2 一：首页 AI 对话（替换原"本地模型接入后启用"占位） =====
+   能力对齐 static/agent.html：POST /api/agent/chat，SSE 事件 meta/context/tool/token/done/error。
+   约定：必须登录才能对话；本地模型未就绪时明确提示并保留站内依据，不假装成功。 */
+const HC_MODE_TEXT = { hybrid: '混合检索', fts: '全文检索', fts_only: '全文检索', off: '未预检索' };
+let hcHistory = [];
+let hcBusy = false;
+let hcAbort = null;
+let hcEls = null;
+let hcKeyword = '';
+
+function hcToken() { try { return localStorage.getItem('token') || ''; } catch (e) { return ''; } }
+
+function hcParseSse(raw) {
+  let event = 'message';
+  const dataLines = [];
+  raw.split(/\r?\n/).forEach(function (line) {
+    if (line.indexOf('event:') === 0) event = line.slice(6).trim();
+    else if (line.indexOf('data:') === 0) dataLines.push(line.slice(5).replace(/^ /, ''));
+  });
+  const text = dataLines.join('\n');
+  if (!text) return null;
+  let data = text;
+  try { data = JSON.parse(text); } catch (e) { /* 非 JSON 保留原文 */ }
+  return { event: event, data: data };
+}
+
+function hcScroll() {
+  if (!hcEls || !hcEls.thread) return;
+  hcEls.thread.scrollTop = hcEls.thread.scrollHeight;
+}
+
+function hcSetStatus(text, kind, action) {
+  if (!hcEls || !hcEls.status) return;
+  hcEls.status.className = 'ai-status' + (kind ? ' ' + kind : '');
+  hcEls.status.innerHTML = esc(text || '');
+  if (action) {
+    const a = document.createElement(action.href ? 'a' : 'button');
+    if (action.href) { a.href = action.href; a.className = 'ai-link'; }
+    else { a.type = 'button'; a.className = 'btn'; a.onclick = action.onclick; }
+    a.textContent = action.label;
+    a.style.marginLeft = '8px';
+    hcEls.status.appendChild(a);
+  }
+}
+
+function hcRenderEvidence(box, data) {
+  const items = data && Array.isArray(data.items) ? data.items : [];
+  if (!items.length) return;
+  const total = typeof data.total === 'number' ? data.total : items.length;
+  box.innerHTML = '<div class="ai-ev-title">站内依据 ' + total + ' 条</div>' + items.map(function (it, i) {
+    const meta = [SR_TYPE[it.type] || it.source_type || '', it.category || ''].filter(Boolean).join(' · ');
+    return '<a class="ai-ev-item" href="' + esc(it.link || it.url || '#') + '">' +
+      '<span class="ai-ev-idx">' + (i + 1) + '</span>' +
+      '<span class="ai-ev-body"><span class="ai-ev-t">' + esc(it.title || '') + '</span>' +
+      (meta ? '<span class="ai-ev-m">' + esc(meta) + '</span>' : '') +
+      '</span></a>';
+  }).join('');
+}
+
+function homeChatMount() {
+  const box = document.getElementById('aiBox');
+  if (!box) return null;
+  box.style.display = 'block';
+  if (hcEls && box.querySelector('.ai-card')) return hcEls;
+  box.innerHTML = `
+    <div class="card ai-card">
+      <div class="ai-head">
+        <span class="ai-badge">AI 对话</span>
+        <span class="ai-q" id="hcQ">直接在首页提问，回答基于站内帖子与视频生成</span>
+        <span class="ai-note" id="hcMeta" style="margin-left:auto"></span>
+      </div>
+      <div class="ai-thread" id="hcThread"></div>
+      <div class="ai-compose">
+        <input id="hcInput" type="text" placeholder="输入问题，回车发送（例如：最近有什么游戏资讯）" autocomplete="off" maxlength="500">
+        <button class="btn primary" id="hcSend" type="button">发送</button>
+      </div>
+      <div class="ai-actions">
+        <button class="btn" type="button" id="hcToSearch">改用站内搜索</button>
+        <a class="btn" href="agent.html">在 AI 助手页继续</a>
+      </div>
+      <div class="ai-status" id="hcStatus"></div>
+    </div>`;
+  hcEls = {
+    box: box,
+    thread: document.getElementById('hcThread'),
+    input: document.getElementById('hcInput'),
+    send: document.getElementById('hcSend'),
+    status: document.getElementById('hcStatus'),
+    meta: document.getElementById('hcMeta'),
+  };
+  const toSearch = document.getElementById('hcToSearch');
+  if (toSearch) toSearch.onclick = function () {
+    homeChatToSearch(hcKeyword || (hcEls && hcEls.input.value.trim()) || '');
+  };
+  hcEls.send.onclick = function () { hcSubmit(); };
+  hcEls.input.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); hcSubmit(); }
+  });
+  return hcEls;
+}
+
+/* 修复（第一项）：首页对话区常驻可见 —— 之前 #aiBox 恒为 display:none、0×0，
+   首屏只有搜索框，等于假实现。现在页面加载即渲染输入框与线程，直接走 /api/agent/chat
+   的 SSE 流式回答，同时顶部搜索框仍可在“搜索/对话”间智能切换。 */
+function homeChatInit() {
+  const els = homeChatMount();
+  if (!els) return;
+  if (els.thread.childElementCount) return;
+  const ai = hcAppendBot();
+  ai.bubble.innerHTML = '<span class="ai-think">可以直接在首页提问：回答按站内帖子与视频流式生成，并列出引用依据。</span>';
+  if (!hcToken()) {
+    hcSetStatus('当前未登录：可正常浏览站内内容，发起 AI 对话需要先登录。', 'warn',
+      { label: '去登录', href: 'login.html' });
+  }
+}
+
+function homeChatOpen(keyword, ctx, total) {
+  const els = homeChatMount();
+  if (!els) return;
+  hcKeyword = keyword;
+  els.box.style.display = 'block';
+  const qEl = document.getElementById('hcQ');
+  if (qEl) qEl.textContent = keyword;
+  els.thread.innerHTML = '';
+  els.meta.textContent = '';
+  els.input.disabled = false;
+  els.send.disabled = false;
+  hcSetStatus('', '');
+
+  // 首轮：用户消息 + 助手占位
+  hcAppendUser(keyword);
+  const ai = hcAppendBot();
+  if (ctx && ctx.length) hcRenderEvidence(ai.evidence, { items: ctx, total: total || ctx.length });
+
+  if (!hcToken()) {
+    // 未登录：明确提示，不伪造回答
+    ai.bubble.innerHTML = '<span class="ai-think">AI 对话需要登录后使用。</span>';
+    hcSetStatus('当前未登录，无法发起 AI 对话。可先登录，或改用站内搜索查看相关依据。', 'warn',
+      { label: '去登录', href: 'login.html' });
+    return;
+  }
+  hcAsk(keyword, ai);
+}
+
+function hcAppendUser(text) {
+  const row = document.createElement('div');
+  row.className = 'ai-msg user';
+  row.innerHTML = '<div class="ai-bubble">' + esc(text) + '</div><div class="ai-avatar">我</div>';
+  hcEls.thread.appendChild(row);
+  hcScroll();
+  return row;
+}
+
+function hcAppendBot() {
+  const row = document.createElement('div');
+  row.className = 'ai-msg bot';
+  row.innerHTML = '<div class="ai-avatar">AI</div><div style="min-width:0;max-width:82%">' +
+    '<div class="ai-bubble"><span class="ai-think">正在检索站内依据并生成回答…</span></div>' +
+    '<div class="ai-evidence"></div></div>';
+  hcEls.thread.appendChild(row);
+  hcScroll();
+  return { row: row, bubble: row.querySelector('.ai-bubble'), evidence: row.querySelector('.ai-evidence') };
+}
+
+function hcSubmit() {
+  if (!hcEls || hcBusy) return;
+  const q = (hcEls.input.value || '').trim();
+  if (!q) { hcEls.input.focus(); return; }
+  if (!hcToken()) {
+    hcSetStatus('登录后才能继续追问。', 'warn', { label: '去登录', href: 'login.html' });
+    return;
+  }
+  hcEls.input.value = '';
+  hcAppendUser(q);
+  hcAsk(q, hcAppendBot());
+}
+
+async function hcAsk(q, ai) {
+  const bubble = ai.bubble;
+  const evBox = ai.evidence;
+  let answer = '';
+  let started = false;
+  hcBusy = true;
+  hcSetStatus('正在生成回答…', '');
+  if (hcEls && hcEls.send) hcEls.send.disabled = true;
+  hcAbort = new AbortController();
+
+  try {
+    const resp = await fetch('/api/agent/chat', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer ' + hcToken(),
+      },
+      body: JSON.stringify({ q: q, history: hcHistory.slice(-12), type: 'all', pre_retrieval: true }),
+      signal: hcAbort.signal,
+    });
+
+    if (resp.status === 401) {
+      bubble.innerHTML = '<span class="ai-think">登录状态已失效，请重新登录后再使用 AI 对话。</span>';
+      hcSetStatus('登录状态已失效，请重新登录后再使用 AI 对话。', 'warn', { label: '去登录', href: 'login.html' });
+      return;
+    }
+    if (!resp.ok) throw new Error('对话接口返回 ' + resp.status);
+    if (!resp.body || typeof resp.body.getReader !== 'function') throw new Error('当前浏览器不支持流式读取');
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buf = '';
+    let llmDown = false;
+
+    while (true) {
+      const step = await reader.read();
+      if (step.done) break;
+      buf += decoder.decode(step.value, { stream: true });
+      let cut;
+      while ((cut = buf.indexOf('\n\n')) >= 0) {
+        const raw = buf.slice(0, cut);
+        buf = buf.slice(cut + 2);
+        const ev = hcParseSse(raw);
+        if (!ev) continue;
+
+        if (ev.event === 'meta') {
+          const modeText = HC_MODE_TEXT[ev.data && ev.data.retrieval_mode] || '';
+          if (hcEls && hcEls.meta) hcEls.meta.textContent = modeText ? '依据：' + modeText : '';
+        } else if (ev.event === 'context') {
+          hcRenderEvidence(evBox, ev.data);
+        } else if (ev.event === 'token') {
+          const t = ev.data && typeof ev.data.t === 'string' ? ev.data.t : '';
+          if (t) {
+            if (!started) { bubble.textContent = ''; started = true; }
+            answer += t;
+            bubble.textContent = answer;
+            hcScroll();
+          }
+        } else if (ev.event === 'done') {
+          const d = ev.data || {};
+          const parts = [];
+          if (typeof d.elapsed_ms === 'number') parts.push('耗时 ' + Math.round(d.elapsed_ms) + ' ms');
+          if (typeof d.chars === 'number') parts.push(d.chars + ' 字');
+          if (parts.length && hcEls && hcEls.meta) hcEls.meta.textContent = parts.join(' · ');
+        } else if (ev.event === 'error') {
+          const msg = ev.data && ev.data.message ? ev.data.message : '未知错误';
+          if (ev.data && ev.data.code === 'llm_not_ready') {
+            llmDown = true;
+            bubble.innerHTML = '<span class="ai-think">本地对话模型未就绪，本条问题未作答。</span>';
+            hcSetStatus('本地对话模型未就绪，暂时只能查看站内依据。', 'warn',
+              { label: '改用站内搜索', onclick: function () { homeChatToSearch(hcKeyword); } });
+          } else {
+            bubble.innerHTML = '<span class="ai-think">回答生成失败：' + esc(msg) + '</span>';
+            hcSetStatus('AI 对话失败：' + msg + '。可重试，或改用站内搜索。', 'err',
+              { label: '重试', onclick: function () { hcRetry(q); } });
+          }
+        }
+      }
+    }
+
+    if (!started && !answer && !llmDown) {
+      bubble.innerHTML = '<span class="ai-think">模型没有返回内容，可换个说法，或改用站内搜索。</span>';
+    } else if (answer) {
+      hcHistory.push({ role: 'user', content: q });
+      hcHistory.push({ role: 'assistant', content: answer });
+      if (hcHistory.length > 12) hcHistory = hcHistory.slice(-12);
+      if (hcEls && hcEls.status) hcSetStatus('', '');
+    }
+  } catch (e) {
+    if (e && e.name === 'AbortError') {
+      bubble.innerHTML = '<span class="ai-think">已停止生成。</span>';
+    } else {
+      bubble.innerHTML = '<span class="ai-think">对话失败：' + esc(e && e.message ? e.message : '未知错误') + '</span>';
+      hcSetStatus('AI 对话请求失败：' + (e && e.message ? e.message : '未知错误') + '。', 'err',
+        { label: '重试', onclick: function () { hcRetry(q); } });
+    }
+  } finally {
+    hcBusy = false;
+    hcAbort = null;
+    if (hcEls && hcEls.send) hcEls.send.disabled = false;
+  }
+}
+
+function hcRetry(q) {
+  if (!hcEls || hcBusy) return;
+  hcAppendUser(q);
+  hcAsk(q, hcAppendBot());
+}
+
+function homeChatToSearch(keyword) {
+  const kw = keyword || hcKeyword;
+  if (typeof setNavMode === 'function') setNavMode('search');
+  try {
+    const u = new URL(location.href);
+    u.searchParams.set('q', kw);
+    u.searchParams.delete('mode');
+    history.replaceState(null, '', u.toString());
+  } catch (e) { /* 忽略 */ }
+  runSmartSearch(kw, 'search');
+}
+
+function renderSearchList(el, items, total, keyword, tag) {
+  if (!items.length) {
+    renderEmpty(el, `没有找到与「${esc(keyword)}」相关的内容`);
+    return;
+  }
+  const head = `<div class="sr-head">找到 ${total} 条相关内容` +
+    (tag ? ` <span class="sr-mode">${esc(tag)}</span>` : '') + `</div>`;
+  el.innerHTML = head + items.map(it => `
+    <a class="sr-item" href="${esc(it.url || '#')}">
+      <span class="sr-badge">${SR_TYPE[it.source_type] || esc(it.source_type || '')}</span>
+      <span class="sr-body">
+        <span class="sr-title">${esc(it.title)}</span>
+        ${it.snippet ? `<span class="sr-snip">${esc(it.snippet)}</span>` : ''}
+      </span>
+    </a>`).join('');
+}
+
+async function runSmartSearch(keyword, mode) {
+  const feed = document.getElementById('feed');
+  const aiBox = document.getElementById('aiBox');
+  // 回填导航输入框并还原模式，结果页可直接接着改词追问
+  const navKw = document.getElementById('navKw');
+  if (navKw && !navKw.value) {
+    navKw.value = keyword;
+    if (typeof setNavMode === 'function') setNavMode(mode === 'chat' ? 'chat' : 'search');
+  }
+  // 结果页隐藏信息流专用模块，保持聚焦
+  document.querySelectorAll('.tabs, .publish-entry').forEach(el => { el.style.display = 'none'; });
+  renderEmpty(feed, '搜索中...');
+  try {
+    const url = '/api/search/smart?q=' + encodeURIComponent(keyword) +
+      '&size=30' + (mode === 'chat' ? '&type=all' : '');
+    const d = await API.get(url);
+    // URL 上的 mode 是用户在前端已看到的模式，优先级高于本次复判，避免标签与内容不一致
+    if (mode === 'chat' || d.route === 'chat') {
+      const ctx = d.context || d.items || [];
+      const total = d.total || 0;
+      // P1-2 一：进入真实对话（SSE），站内依据先渲染，再流式追加回答
+      homeChatOpen(keyword, ctx, total);
+      renderSearchList(feed, ctx, total, keyword, '依据');
+      return;
+    }
+    aiBox.style.display = 'none';
+    renderSearchList(feed, d.items || [], d.total || 0, keyword, '搜索');
+  } catch (e) {
+    renderEmpty(feed, '搜索失败：' + esc(e.message));
+  }
 }
 
 function postCard(p) {
@@ -589,14 +1004,39 @@ function stopCarousel() {
   if (carouselTimer) { clearInterval(carouselTimer); carouselTimer = null; }
 }
 
+// P1-2 四：轮播排序字段兼容（sort_order 优先，兼容历史字段，缺字段保持后端顺序）
+const CAROUSEL_ORDER_KEYS = ['sort_order', 'order_index', 'position', 'seq', 'weight'];
+
+function carouselSortVal(it) {
+  for (let i = 0; i < CAROUSEL_ORDER_KEYS.length; i++) {
+    const v = it[CAROUSEL_ORDER_KEYS[i]];
+    if (v !== null && v !== undefined && v !== '' && !isNaN(Number(v))) return Number(v);
+  }
+  return null;
+}
+
+function carouselNormalize(items) {
+  const list = items.slice();
+  const hasOrder = list.some(it => carouselSortVal(it) !== null);
+  if (!hasOrder) return list; // 旧数据无排序字段：沿用后端返回顺序，不崩不空
+  return list
+    .map((it, i) => ({ it: it, i: i, pin: it.is_pinned ? 0 : 1, ord: carouselSortVal(it) }))
+    .sort((a, b) => (a.pin - b.pin)
+      || ((a.ord === null ? 1e9 : a.ord) - (b.ord === null ? 1e9 : b.ord))
+      || (a.i - b.i))
+    .map(x => x.it);
+}
+
 async function loadCarousel() {
   try {
     const res = await API.get('/api/carousel');
-    const items = (res.items || []).filter(it => it.title);
-    if (!items.length) return;
+    const raw = (res.items || []).filter(it => it && it.title);
+    if (!raw.length) return;
+    const items = carouselNormalize(raw);
     carouselItems = items;
+    carouselIdx = 0;
     carouselTrack.innerHTML = items.map((it, i) => `
-      <a class="carousel-slide${i === 0 ? ' active' : ''}" href="${esc(it.url)}" data-idx="${i}">
+      <a class="carousel-slide${i === 0 ? ' active' : ''}" href="${esc(it.url || '#')}" data-idx="${i}">
         ${it.cover_url
           ? `<img class="carousel-img" src="${esc(it.cover_url)}" alt="" onerror="this.classList.add('hide');this.parentElement.classList.add('no-cover');this.remove()">`
           : `<div class="carousel-ph"><div class="ph-glyph">${getIcon(it.kind === 'post' ? 'post' : 'video', 34)}</div></div>`}
@@ -623,7 +1063,8 @@ carouselDots.addEventListener('click', e => {
   stopCarousel(); goCarousel(+d.dataset.idx); startCarousel();
 });
 
-loadFeed();
+homeChatInit();
+if (q) { runSmartSearch(q, qMode); } else { loadFeed(); }
 loadSidebar();
 loadCarousel();
 </script>

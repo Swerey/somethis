@@ -6,7 +6,7 @@
 <title>视频推荐 - SomeWhere社区</title>
 <meta name="description" content="SomeWhere社区视频推荐流：轮播 Banner + 双列视频卡片，封面/播放量/时长/UP主一目了然。">
 
-<link rel="stylesheet" href="common.css?v=20261029">
+<link rel="stylesheet" href="common.css?v=20261219a">
 
 </head>
 <body>
@@ -22,20 +22,51 @@
 
   <div class="card" style="width:100%">
     <div class="card-title" data-icon="video">视频推荐 <span class="hot-tag" style="background:#ffffff;color:#000000">RECOMMEND</span> <span class="hint" id="listMeta"></span></div>
+    <!-- P1-2 三：分类筛选（选项来自 /api/videos/categories，含“未分类”兜底） -->
+    <div class="filter-bar" id="vCatBar"><span class="hint" style="margin:0">分类加载中...</span></div>
     <div class="video-grid" id="videoGrid"><div class="empty-tip" style="grid-column:1/-1">加载中...</div></div>
     <div style="text-align:center;margin-top:8px"><button class="btn" id="loadMoreBtn" onclick="loadMore()" data-icon="plus" style="display:none">加载更多</button></div>
     <div class="empty-tip" id="endTip" style="display:none">已经到底啦</div>
   </div>
 </div>
 
-<script src="icons.js?v=20261029"></script>
-<script src="api.js?v=20261029"></script>
-<script src="ui.js?v=20261029"></script>
+<script src="icons.js?v=20261218f"></script>
+<script src="api.js?v=20261031"></script>
+<script src="ui.js?v=20261218e"></script>
 <script>
 renderNav('video_list');
 let vPage = 1;
 const vPageSize = 30;
 let vTotal = 0;
+// P1-2 三：当前分类筛选值（空串=全部）
+let vCategory = '';
+
+async function loadCategories() {
+  const bar = document.getElementById('vCatBar');
+  try {
+    const res = await API.get('/api/videos/categories');
+    const items = (res.items || []).filter(it => it.count > 0);
+    const chips = [{ category: '', count: res.total || 0, label: '全部' }]
+      .concat(items.map(it => ({ category: it.category, count: it.count, label: it.category })));
+    if (chips.length === 1) {
+      bar.innerHTML = '<span class="hint" style="margin:0">暂无视频分类数据</span>';
+      return;
+    }
+    bar.innerHTML = chips.map(c => {
+      const on = c.category === vCategory;
+      return `<button type="button" class="filter-chip${on ? ' on' : ''}" onclick="setCategory('${esc(c.category)}')">${esc(c.label)}<span class="cnt">${c.count}</span></button>`;
+    }).join('');
+  } catch (e) {
+    bar.innerHTML = '<span class="hint" style="margin:0">分类加载失败，可继续浏览全部视频</span>';
+  }
+}
+
+function setCategory(c) {
+  vCategory = c || '';
+  vPage = 1;
+  loadCategories();
+  loadVideos(1).catch(e => { if (!e._toasted) showToast(e.message, 'error'); });
+}
 
 function fmtDur(s) {
   s = Number(s || 0);
@@ -69,19 +100,20 @@ function vgCardHtml(v) {
         <span>${getIcon('video', 12)} ${fmtViews(v.view_count)}</span>
         <span>${fmtDur(v.duration) ? getIcon('live', 12) + ' ' + fmtDur(v.duration) : getIcon('credit', 12) + ' ' + fmtDate(v.created_at)}</span>
       </div>
-      <div class="vg-up">${userLink(v.user_id, `<span class="avatar">${avatarHtml}</span><span>${esc(v.nickname || '匿名用户')}</span>`)}</div>
+      <div class="vg-up">${userLink(v.user_id, `<span class="avatar">${avatarHtml}</span><span>${esc(v.nickname || '匿名用户')}</span>`)}<span class="vg-cat">${esc(v.category || '未分类')}</span></div>
     </div>
   </div>`;
 }
 
 async function loadVideos(page = 1, append = false) {
   const grid = document.getElementById('videoGrid');
-  const res = await API.get(`/api/videos?page=${page}&page_size=${vPageSize}`);
+  const q = `/api/videos?page=${page}&page_size=${vPageSize}${vCategory ? `&category=${encodeURIComponent(vCategory)}` : ''}`;
+  const res = await API.get(q);
   vTotal = res.total || 0;
-  document.getElementById('listMeta').textContent = `共 ${vTotal} 个视频`;
+  document.getElementById('listMeta').textContent = vCategory ? `分类：${vCategory} · 共 ${vTotal} 个视频` : `共 ${vTotal} 个视频`;
   const items = res.items || [];
   if (page === 1) {
-    grid.innerHTML = items.map(vgCardHtml).join('') || '<div class="empty-tip" style="grid-column:1/-1">暂无视频，请先到发帖页上传</div>';
+    grid.innerHTML = items.map(vgCardHtml).join('') || `<div class="empty-tip" style="grid-column:1/-1">${vCategory ? `「${esc(vCategory)}」下暂无视频，可切换分类或查看全部` : '暂无视频，请先到发帖页上传'}</div>`;
     renderBanner(items.slice(0, 6));
   } else {
     grid.insertAdjacentHTML('beforeend', items.map(vgCardHtml).join(''));
@@ -132,6 +164,7 @@ function stopBanner() { if (bannerTimer) { clearInterval(bannerTimer); bannerTim
 document.getElementById('vBannerPrev').addEventListener('click', () => { stopBanner(); goBanner(carouselIdx - 1); startBanner(); });
 document.getElementById('vBannerNext').addEventListener('click', () => { stopBanner(); goBanner(carouselIdx + 1); startBanner(); });
 
+loadCategories();
 loadVideos(1).catch(e => { if (!e._toasted) showToast(e.message, 'error'); });
 </script>
 </body>

@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
@@ -6,7 +6,7 @@
 <title>帖子详情 - SomeWhere社区</title>
 <meta name="description" content="SomeWhere社区帖子详情页，查看内容、评论与互动。">
 
-<link rel="stylesheet" href="common.css?v=20261029">
+<link rel="stylesheet" href="common.css?v=20261219a">
 
 </head>
 <body>
@@ -22,13 +22,15 @@
       <input class="form-input" id="cmtInput" placeholder="友善发言，违规评论将被折叠拦截" style="flex:1;min-width:200px">
       <button class="btn primary" onclick="sendComment()">发表评论</button>
     </div>
+    <!-- P1-2 六：审核状态可见提示（含审核服务降级告知） -->
+    <div class="audit-banner hint" id="cmtAudit" style="display:none"></div>
     <div class="hint">高危违规评论（敏感言论、色情低俗）将被拦截不显示；中危（辱骂暴力、歧视煽动）折叠显示并扣信用分</div>
   </div>
 </div>
 
-<script src="icons.js?v=20261029"></script>
-<script src="api.js?v=20261029"></script>
-<script src="ui.js?v=20261029"></script>
+<script src="icons.js?v=20261218f"></script>
+<script src="api.js?v=20261031"></script>
+<script src="ui.js?v=20261218e"></script>
 <script>
 renderNav();
 const postId = Number(new URLSearchParams(location.search).get('id'));
@@ -36,11 +38,16 @@ let commentPage = 1;
 const commentPageSize = 10;
 let commentTotal = 0;
 let authorId = 0;
+// P1-2 二：点赞/举报状态（来自后端真实回显，不本地猜测）
+let postLiked = false;
+let postReported = null;
 
 async function loadPost(page = 1) {
   const res = await API.get(`/api/posts/${postId}?page=${page}&page_size=${commentPageSize}`);
   const p = res.post;
   authorId = p.user_id;
+  postLiked = !!res.liked;
+  postReported = res.reported || null;
   commentTotal = res.total || 0;
   commentPage = res.page || 1;
 
@@ -58,9 +65,11 @@ async function loadPost(page = 1) {
     <div class="post-summary">${(p.summary && p.summary.trim()) ? esc(p.summary) : '<span class="post-summary-empty">作者暂时没有留下简介</span>'}</div>
     <div style="font-size:14px;line-height:1.9;color:var(--fg-2);white-space:pre-wrap">${esc(p.content)}</div>
     ${bannedNote}
-    <div style="display:flex;gap:16px;margin-top:14px;font-size:13px;color:var(--fg-2)">
-      <button class="btn" id="likeBtn" onclick="likePost()">${getIcon('like', 15)} 点赞 ${p.like_count}</button>
+    <div class="post-actions">
+      <button class="btn${postLiked ? ' act-on' : ''}" id="likeBtn" onclick="likePost()"
+        aria-pressed="${postLiked ? 'true' : 'false'}" title="${postLiked ? '取消点赞' : '点赞'}">${getIcon('like', 15)} <span id="likeLabel">${postLiked ? '已赞' : '点赞'}</span> <span id="likeCount">${p.like_count}</span></button>
       <span>${getIcon('comment', 15)} ${p.comment_count} 条评论</span>
+      <button class="btn" id="reportBtn" onclick="openReport()">${getIcon('report', 15)} <span id="reportLabel">${reportBtnText()}</span></button>
     </div>`;
   document.getElementById('cmtMeta').textContent = `共${commentTotal} 条`;
   if (page === 1) {
@@ -113,20 +122,115 @@ async function sendComment() {
   try {
     const res = await API.post(`/api/posts/${postId}/comments`, { content });
     document.getElementById('cmtInput').value = '';
-    if (res.audit.status === 'blocked') { showToast('评论已被拦截：' + res.audit.message, 'error'); }
-    else {
-      showToast(res.audit.message, res.audit.status === 'visible' ? 'success' : 'warning');
-      loadPost(1);
+    // P1-2 六：区分拦截 / 待复核 / 审核服务降级，均给出可见提示
+    if (res.audit && res.audit.status === 'blocked') {
+      showToast('评论已被拦截：' + (res.audit.message || '内容违规'), 'error');
+    } else {
+      const pending = notifyAudit(res.audit, '评论已发布');
+      if (pending) {
+        const box = document.getElementById('cmtAudit');
+        if (box) renderAuditBanner(box, res.audit);
+        else showToast(res.audit.message || '评论待人工复核', 'warning');
+        if (res.audit && res.audit.status === 'visible') loadPost(1);
+      } else {
+        loadPost(1);
+      }
     }
   } catch (e) { if (!e._toasted) showToast(e.message, 'error'); }
 }
 
+function applyLikeState(count) {
+  const btn = document.getElementById('likeBtn');
+  if (!btn) return;
+  btn.innerHTML = `${getIcon('like', 15)} <span id="likeLabel">${postLiked ? '已赞' : '点赞'}</span> <span id="likeCount">${count}</span>`;
+  btn.classList.toggle('act-on', postLiked);
+  btn.setAttribute('aria-pressed', postLiked ? 'true' : 'false');
+  btn.title = postLiked ? '取消点赞' : '点赞';
+}
+
 async function likePost() {
-  if (!isLogin()) { showToast('请先登录', 'warning'); location.href = 'login.html'; return; }
+  if (!isLogin()) { showToast('请先登录后再点赞', 'warning'); location.href = 'login.html'; return; }
+  const btn = document.getElementById('likeBtn');
+  if (btn && btn.disabled) return;
+  if (btn) btn.disabled = true;
   try {
     const res = await API.post(`/api/posts/${postId}/like`, {});
-    document.getElementById('likeBtn').textContent = `${getIcon('like', 15)} 点赞 ${res.like_count}`;
+    postLiked = !!res.liked;
+    const cnt = typeof res.like_count === 'number' ? res.like_count : 0;
+    applyLikeState(cnt);
+    showToast(res.liked ? '已点赞' : '已取消点赞', res.liked ? 'success' : 'warning');
   } catch (e) { if (!e._toasted) showToast(e.message, 'error'); }
+  finally { if (btn) btn.disabled = false; }
+}
+
+/* ===== P1-2 二：举报入口（对接 POST /api/reports，回显已举报状态） ===== */
+const REPORT_STATUS_TEXT = { pending: '已举报待处理', resolved: '已举报已处理', rejected: '举报未通过' };
+
+function reportBtnText() {
+  if (!postReported) return '举报';
+  return REPORT_STATUS_TEXT[postReported.status] || '已举报';
+}
+
+function renderReportBtn() {
+  const btn = document.getElementById('reportBtn');
+  if (!btn) return;
+  const label = document.getElementById('reportLabel');
+  if (label) label.textContent = reportBtnText();
+  const pending = postReported && postReported.status === 'pending';
+  btn.classList.toggle('act-on', !!postReported);
+  btn.disabled = !!pending;
+  btn.title = pending ? '已提交举报，等待管理员处理' : (postReported ? '可再次举报（上一次已处理）' : '举报该帖子');
+}
+
+function openReport() {
+  if (!isLogin()) { showToast('请先登录后再举报', 'warning'); location.href = 'login.html'; return; }
+  if (postReported && postReported.status === 'pending') {
+    showToast('你已举报过该内容，等待管理员处理', 'warning');
+    return;
+  }
+  if (document.getElementById('reportMask')) return;
+  const mask = document.createElement('div');
+  mask.className = 'appeal-mask';
+  mask.id = 'reportMask';
+  mask.innerHTML = `<div class="card" style="max-width:440px;width:100%">
+    <div class="card-title">举报该帖子</div>
+    <div class="hint">请说明举报原因（广告引流、辱骂攻击、虚假信息等），管理员会在后台统一处理。</div>
+    <textarea id="reportReason" rows="3" maxlength="200" class="form-input" style="width:100%"
+      placeholder="举报原因（可选，最多 200 字）"></textarea>
+    <div style="display:flex;gap:8px;margin-top:12px">
+      <button class="btn primary" type="button" id="reportSubmit" onclick="submitReport(this)">提交举报</button>
+      <button class="btn" type="button" onclick="closeReport()">取消</button>
+    </div>
+  </div>`;
+  document.body.appendChild(mask);
+  setTimeout(() => { const t = document.getElementById('reportReason'); if (t) t.focus(); }, 50);
+}
+
+function closeReport() {
+  const m = document.getElementById('reportMask');
+  if (m) m.remove();
+}
+
+async function submitReport(btn) {
+  const t = document.getElementById('reportReason');
+  const reason = ((t && t.value) || '').trim();
+  if (reason.length > 200) { showToast('举报原因最多 200 字', 'warning'); return; }
+  btn.disabled = true;
+  try {
+    const res = await API.post('/api/reports', { target_type: 'posts', target_id: postId, reason });
+    closeReport();
+    if (res.duplicated) {
+      showToast('你已举报过该内容，等待管理员处理', 'warning');
+      postReported = { id: res.report_id, status: 'pending' };
+    } else {
+      showToast(res.message || '举报已提交，感谢反馈', 'success');
+      postReported = { id: res.report_id, status: 'pending' };
+    }
+    renderReportBtn();
+  } catch (e) {
+    if (!e._toasted) showToast(e.message, 'error');
+    btn.disabled = false;
+  }
 }
 
 async function followAuthor() {
@@ -137,7 +241,223 @@ async function followAuthor() {
   } catch (e) { if (!e._toasted) showToast(e.message, 'error'); }
 }
 
+/* ===== 内容处置与互动闭环：帖子编辑/删除、评论删除、楼中楼回复 ===== */
+window.__mgmtMe = null;
+window.__replyTo = 0;
+window.__cmtAll = [];
+
+function __canManagePost() {
+  const m = window.__mgmtMe;
+  if (!m) return false;
+  return m.id === authorId || m.role === 'admin';
+}
+function __canDeleteComment(c) {
+  const m = window.__mgmtMe;
+  if (!m) return false;
+  return m.id === c.user_id || m.id === authorId || m.role === 'admin';
+}
+
+/* 作者/管理员：在操作区注入「编辑」「删除」入口 */
+function injectManageBtns() {
+  const actions = document.querySelector('#postCard .post-actions');
+  if (!actions || !__canManagePost()) return;
+  if (actions.querySelector('#editPostBtn')) return;
+  actions.insertAdjacentHTML('beforeend',
+    `<button class="btn" id="editPostBtn" onclick="openPostEdit()">${getIcon('edit', 15)} <span>编辑</span></button>
+     <button class="btn" id="delPostBtn" onclick="deletePost()">${getIcon('trash', 15)} <span>删除</span></button>`);
+}
+
+async function openPostEdit() {
+  if (!__canManagePost()) return;
+  if (!isLogin()) { showToast('请先登录', 'warning'); location.href = 'login.html'; return; }
+  try {
+    const res = await API.get(`/api/posts/${postId}?page=1&page_size=1`);
+    const p = res.post;
+    const box = document.getElementById('postEditBox');
+    if (box) box.remove();
+    document.getElementById('postCard').insertAdjacentHTML('afterbegin', `
+      <div id="postEditBox" style="border:1px solid var(--line,#e5e5e5);border-radius:10px;padding:14px;margin-bottom:16px;background:#fafafa">
+        <div class="hint" style="margin:0 0 10px">编辑帖子：标题与正文将重新进入内容审核，命中高危将直接拦截</div>
+        <input class="form-input" id="peTitle" style="width:100%;margin-bottom:8px" placeholder="标题">
+        <input class="form-input" id="peCategory" style="width:100%;margin-bottom:8px" placeholder="分类">
+        <textarea class="form-input" id="peContent" style="width:100%;height:150px;margin-bottom:10px" placeholder="正文"></textarea>
+        <div style="display:flex;gap:8px">
+          <button class="btn primary" onclick="savePostEdit()">保存修改</button>
+          <button class="btn" onclick="closePostEdit()">取消</button>
+        </div>
+      </div>`);
+    document.getElementById('peTitle').value = p.title || '';
+    document.getElementById('peCategory').value = p.category || '';
+    document.getElementById('peContent').value = p.content || '';
+    document.getElementById('postEditBox').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  } catch (e) { if (!e._toasted) showToast(e.message, 'error'); }
+}
+
+function closePostEdit() {
+  const box = document.getElementById('postEditBox');
+  if (box) box.remove();
+}
+
+async function savePostEdit() {
+  const title = document.getElementById('peTitle').value.trim();
+  const content = document.getElementById('peContent').value.trim();
+  const category = document.getElementById('peCategory').value.trim();
+  if (!title || !content) { showToast('标题和正文不能为空', 'warning'); return; }
+  try {
+    const res = await API.put(`/api/posts/${postId}`, { title, content, category });
+    closePostEdit();
+    const st = res.audit && res.audit.status;
+    if (st === 'blocked') showToast('修改已被拦截：' + ((res.audit && res.audit.message) || '内容违规'), 'error');
+    else if (st && st !== 'visible') showToast('修改已提交，内容需人工复核后展示', 'warning');
+    else showToast('修改已保存', 'success');
+    await loadPost(1);
+  } catch (e) {
+    if (!e._toasted) showToast(e.message, 'error');
+    if (e.status === 400) await loadPost(1);
+  }
+}
+
+async function deletePost() {
+  if (!__canManagePost()) return;
+  if (!confirm('确定删除这篇帖子？删除后帖子将从列表与搜索中消失，无法恢复。')) return;
+  try {
+    await API.del(`/api/posts/${postId}`);
+    showToast('帖子已删除', 'success');
+    setTimeout(() => { location.href = 'index.html'; }, 800);
+  } catch (e) { if (!e._toasted) showToast(e.message, 'error'); }
+}
+
+/* 楼中楼：单条评论（含回复与删除入口） */
+function cmtItemHtml(c, isReply) {
+  let body = `<div class="c-body ${c.status}">${esc(c.content)}</div>`;
+  if (c.status === 'folded' || c.status === 'banned') body = `<div class="folded-line">该评论因违规已${c.status === 'banned' ? '封禁' : '折叠'} ${esc(c.content)} <button class="btn sm" onclick="openAppeal('comments', ${c.id})">${getIcon('appeal', 13)} 申诉</button></div>`;
+  if (c.status === 'warned') body += `<div class="hint">低危提示：疑似违规内容</div>`;
+  const ops = [];
+  if (isLogin()) ops.push(`<button class="btn sm" onclick="openReply(${c.id}, '${(c.nickname || '').replace(/'/g, "\\'")}')">${getIcon('comment', 12)} 回复</button>`);
+  if (__canDeleteComment(c)) ops.push(`<button class="btn sm" onclick="deleteComment(${c.id})">${getIcon('trash', 12)} 删除</button>`);
+  return `<div class="comment${isReply ? ' comment-reply' : ''}"${isReply ? ' style="margin-left:34px;border-left:2px solid var(--line,#eee);padding-left:12px"' : ''}>
+    <div class="c-head">${userLink(c.user_id, `<span class="avatar">${esc((c.nickname || '?').slice(0, 1))}</span><span class="c-name">${esc(c.nickname || '')}</span>`)}<span class="c-time">${timeAgo(c.created_at)}</span>
+    ${c.status === 'folded' ? '<span class="chip folded">折叠</span>' : ''}
+    ${c.status === 'banned' ? '<span class="chip blocked">封禁</span>' : ''}
+    ${c.status === 'warned' ? '<span class="chip warned">提示</span>' : ''}
+    ${ops.join('')}</div>
+    ${body}
+  </div>`;
+}
+
+function __renderTree() {
+  const el = document.getElementById('commentList');
+  const all = window.__cmtAll;
+  if (!all.length) { renderEmpty(el, '暂无评论'); return; }
+  const tops = all.filter(c => !c.parent_id);
+  const orphan = all.filter(c => c.parent_id && !all.some(t => t.id === c.parent_id));
+  const html = [];
+  tops.forEach(t => {
+    html.push(cmtItemHtml(t, false));
+    all.filter(c => c.parent_id === t.id).forEach(k => html.push(cmtItemHtml(k, true)));
+  });
+  orphan.forEach(c => html.push(cmtItemHtml(c, true)));
+  el.innerHTML = html.join('');
+}
+
+renderComments = function (comments) {
+  (comments || []).forEach(c => { if (!window.__cmtAll.some(x => x.id === c.id)) window.__cmtAll.push(c); });
+  __renderTree();
+};
+appendComments = function (comments) {
+  (comments || []).forEach(c => { if (!window.__cmtAll.some(x => x.id === c.id)) window.__cmtAll.push(c); });
+  __renderTree();
+  return [];   /* 追加渲染由本函数内统一重绘完成，外层不再二次拼接 */
+};
+
+/* 回复状态提示条 */
+function replyBar() {
+  let bar = document.getElementById('replyBar');
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.id = 'replyBar';
+    bar.className = 'hint';
+    bar.style.cssText = 'display:none;margin:0 0 8px';
+    const input = document.getElementById('cmtInput');
+    input.parentElement.parentElement.insertBefore(bar, input.parentElement);
+  }
+  return bar;
+}
+function openReply(cid, name) {
+  if (!isLogin()) { showToast('请先登录', 'warning'); location.href = 'login.html'; return; }
+  window.__replyTo = cid;
+  const bar = replyBar();
+  bar.innerHTML = `正在回复 @${esc(name)} <button class="btn sm" onclick="clearReply()">取消回复</button>`;
+  bar.style.display = 'block';
+  const input = document.getElementById('cmtInput');
+  input.focus();
+  input.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+function clearReply() {
+  window.__replyTo = 0;
+  const bar = document.getElementById('replyBar');
+  if (bar) { bar.style.display = 'none'; bar.innerHTML = ''; }
+}
+
+async function deleteComment(cid) {
+  if (!confirm('确定删除这条评论？其下的回复会一并删除。')) return;
+  try {
+    const res = await API.del(`/api/posts/${postId}/comments/${cid}`);
+    showToast(`已删除 ${res.removed || 1} 条评论`, 'success');
+    if (window.__replyTo === cid) clearReply();
+    await loadPost(1);
+  } catch (e) { if (!e._toasted) showToast(e.message, 'error'); }
+}
+
+/* 覆盖发表评论：带 parent_id 实现楼中楼 */
+sendComment = async function () {
+  const content = document.getElementById('cmtInput').value.trim();
+  if (!content) return;
+  if (!isLogin()) { showToast('请先登录', 'warning'); location.href = 'login.html'; return; }
+  const wasReply = window.__replyTo > 0;
+  const payload = { content };
+  if (wasReply) payload.parent_id = window.__replyTo;
+  try {
+    const res = await API.post(`/api/posts/${postId}/comments`, payload);
+    document.getElementById('cmtInput').value = '';
+    clearReply();
+    if (res.audit && res.audit.status === 'blocked') {
+      showToast('评论已被拦截：' + (res.audit.message || '内容违规'), 'error');
+    } else {
+      const pending = notifyAudit(res.audit, wasReply ? '回复已发布' : '评论已发布');
+      if (pending) {
+        const box = document.getElementById('cmtAudit');
+        if (box) renderAuditBanner(box, res.audit);
+        else showToast(res.audit.message || '评论待人工复核', 'warning');
+        if (res.audit && res.audit.status === 'visible') loadPost(1);
+      } else {
+        loadPost(1);
+      }
+    }
+  } catch (e) { if (!e._toasted) showToast(e.message, 'error'); }
+};
+
+/* 包装 loadPost：首页加载时重置评论缓存，渲染后按身份注入作者入口 */
+const __origLoadPost = loadPost;
+loadPost = async function (page = 1) {
+  if (page === 1) window.__cmtAll = [];
+  await __origLoadPost(page);
+  injectManageBtns();
+};
+
+API.get('/api/auth/me').then(r => {
+  window.__mgmtMe = (r && r.user) || null;
+  injectManageBtns();
+}).catch(() => { window.__mgmtMe = null; });
+
 loadPost(1).catch(e => { if (!e._toasted) showToast(e.message, 'error'); });
+</script>
+<script>
+/* 修复（第二项）：页面加载即查询审核服务可用性，离线时在入口附近常驻提示，
+   不再等用户提交后才发现审核不可用（提交后的提示也不会 2 秒消失）。 */
+document.addEventListener('DOMContentLoaded', function () {
+  if (typeof watchAuditBanner === 'function') watchAuditBanner(['cmtAudit']);
+});
 </script>
 </body>
 </html>

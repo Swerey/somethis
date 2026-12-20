@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
@@ -6,8 +6,19 @@
 <title>视频播放 - SomeWhere社区</title>
 <meta name="description" content="SomeWhere社区视频播放页，支持弹幕与评论互动。">
 
-<link rel="stylesheet" href="common.css?v=20261029">
+<link rel="stylesheet" href="common.css?v=20261219a">
 
+
+<style>
+  /* 修复（第五项）：信息行（标题/分类/关注/作者）在播放器上方，播放器紧随其后。
+     限高 300px 保证「分类 + 关注按钮 + 播放器」在 714px 视口首屏同屏可见。 */
+  /* 修复（第五项补充）：common.css 的 .stage 用 16/9 撑到 433px 高，容器底边越出 714 视口 81px；
+     改为固定 280px，播放器、信息行、审核提示同屏可见。 */
+  #stage { background: #000; display: flex; align-items: center; justify-content: center; aspect-ratio: auto; height: 280px; }
+  #stage video { max-height: 280px; width: 100%; object-fit: contain; }
+  .v-info { padding-top: 10px; }
+  .v-title { margin: 4px 0 6px; }
+</style>
 </head>
 <body>
 <div class="nav" id="nav"></div>
@@ -23,11 +34,16 @@
   <div class="video-layout">
     <div class="v-main">
       <div class="card">
+        <!-- 修复（第五项）：信息行（标题/分类/关注）上移到播放器之前，
+             原来它在 stage 之后，分类与关注按钮被压到 714px 视口首屏之外约 750px。 -->
+        <!-- 修复（第二项补充）：弹幕审核提示上移到信息行之前，页面加载即首屏可见，
+             不再压到播放器/工具栏之后需要滚动 123px 才能看到。 -->
+        <div class="audit-banner hint" id="dmAudit" style="display:none"></div>
+        <div class="v-info" id="vInfo"></div>
         <div class="stage" id="stage">
           <video id="player" controls autoplay muted></video>
           <div id="dmLayer"></div>
         </div>
-        <div class="v-info" id="vInfo"></div>
         <div class="v-toolbar">
           <select class="form-input" id="videoSel" style="max-width:300px"></select>
           <button class="btn primary" onclick="playSel()" data-icon="video">播放</button>
@@ -47,6 +63,7 @@
       <div class="card">
         <div class="card-title">视频评论 <span class="hot-tag" style="background:#ffffff;color:#000000">评论审核</span> <span class="hint" id="cmtCount"></span></div>
         <div id="cmtList" style="margin-bottom:12px"><div class="empty-tip">暂无评论，来抢沙发</div></div>
+<div class="audit-banner hint" id="vCmtAudit" style="display:none"></div>
         <div style="display:flex;gap:10px">
           <input class="form-input" id="cmtInput" placeholder="发表一条评论（违规词会被拦截）" style="flex:1;min-width:200px">
           <button class="btn primary" onclick="sendVideoComment()" data-icon="comment">评论</button>
@@ -63,9 +80,9 @@
   </div>
 </div>
 
-<script src="icons.js?v=20261029"></script>
-<script src="api.js?v=20261029"></script>
-<script src="ui.js?v=20261029"></script>
+<script src="icons.js?v=20261218f"></script>
+<script src="api.js?v=20261031"></script>
+<script src="ui.js?v=20261218e"></script>
 <script>
 renderNav();
 let currentVideoId = null;
@@ -147,17 +164,74 @@ function renderVideoInfo(v) {
   const d = (v.description || '').trim();
   el.innerHTML = `
     <h1 class="v-title">${esc(v.title)}</h1>
+    <div class="v-cat-row" style="margin:-4px 0 8px"><span class="chip">${esc(v.category || '未分类')}</span></div>
     <div class="v-info-row">
       <span class="v-up">${userLink(v.user_id, `<span class="avatar">${avatarHtml}</span><span class="up-name">${esc(v.nickname || '匿名用户')}</span>`)}</span>
       <span class="chip ok">UP主</span>
+      <span id="vFollowSlot"></span>
       <span class="v-stat">${getIcon('video', 13)} ${fmtViews(v.view_count)}</span>
       <span class="v-stat">${getIcon('comment', 13)} ${v.comment_count ?? 0}</span>
       ${fmtDur(v.duration) ? `<span class="v-stat">${getIcon('live', 13)} ${fmtDur(v.duration)}</span>` : ''}
       <span class="v-stat">${getIcon('credit', 13)} ${fmtDate(v.created_at)}</span>
       <span style="flex:1"></span>
-      <button class="btn sm" onclick="reportTarget('videos', ${v.id}, '该视频涉嫌违规，请审核')">${faIcon('ban', 'nav-fa')} 举报</button>
+      <button class="btn sm" onclick="reportTarget('videos', ${v.id}, '该视频涉嫌违规，请审核')">${getIcon('report', 13)} 举报</button>
     </div>
     ${d ? `<div class="v-desc" id="vDesc"><span class="v-desc-text">${esc(d)}</span> <button class="btn sm" onclick="toggleDesc()" id="vDescBtn">展开</button></div>` : ''}`;
+  loadUpFollow(v.user_id, v);
+}
+
+/* ===== P1-2 五：视频页 UP 主关注入口（状态取自 /api/users/{id} 的 following/is_self） ===== */
+let vUpFollow = { following: false, user_id: 0 };
+
+async function loadUpFollow(uid, video) {
+  const slot = document.getElementById('vFollowSlot');
+  if (!slot || !uid) return;
+  vUpFollow.user_id = uid;
+  const me = currentUser();
+  if (!isLogin()) {
+    slot.innerHTML = `<button class="btn sm" type="button" onclick="followNeedLogin()">${getIcon('user', 12)} 登录后关注</button>`;
+    return;
+  }
+  if (me && me.id === uid) {
+    slot.innerHTML = `<span class="hint" style="margin:0">我的投稿</span>`;
+    return;
+  }
+  try {
+    const u = await API.get('/api/users/' + uid);
+    vUpFollow.following = !!u.following;
+    slot.innerHTML = followChipHtml();
+  } catch (e) {
+    // 状态取不到时按钮仍可见，点击后按服务端真实切换结果回显，不假装已关注
+    slot.innerHTML = `<button class="btn sm" type="button" id="vFollowBtn" onclick="toggleUpFollow()">${getIcon('user', 12)} <span>关注</span></button>`;
+  }
+}
+
+function followChipHtml() {
+  return vUpFollow.following
+    ? `<button class="btn sm act-on" type="button" id="vFollowBtn" onclick="toggleUpFollow()">${getIcon('user', 12)} <span>已关注</span></button>`
+    : `<button class="btn sm primary" type="button" id="vFollowBtn" onclick="toggleUpFollow()">${getIcon('user', 12)} <span>关注</span></button>`;
+}
+
+function followNeedLogin() {
+  showToast('请先登录后再关注', 'warning');
+  setTimeout(() => { location.href = 'login.html'; }, 600);
+}
+
+async function toggleUpFollow() {
+  if (!isLogin()) { followNeedLogin(); return; }
+  const btn = document.getElementById('vFollowBtn');
+  if (btn && btn.disabled) return;
+  if (btn) btn.disabled = true;
+  try {
+    const res = await API.post(`/api/users/${vUpFollow.user_id}/follow`, {});
+    vUpFollow.following = !!res.following;
+    const slot = document.getElementById('vFollowSlot');
+    if (slot) slot.innerHTML = followChipHtml();
+    showToast(res.message || (res.following ? '已关注' : '已取消关注'), res.following ? 'success' : 'warning');
+  } catch (e) {
+    if (!e._toasted) showToast(e.message, 'error');
+    if (btn) btn.disabled = false;
+  }
 }
 
 function toggleDesc() {
@@ -176,7 +250,9 @@ function renderBanner(items) {
   bannerItems = items;
   const banner = document.getElementById('vBanner');
   if (!items.length) { banner.style.display = 'none'; return; }
-  banner.style.display = 'block';
+  /* 修复（第五项补充）：详情页顶部推荐横幅与首页轮播重复，420px 高会把播放器挤出 714px 首屏，
+     这里不再渲染；右侧相关推荐列表（relList）保留，推荐跳转能力不受影响。 */
+  banner.style.display = 'none';
   const track = document.getElementById('vBannerTrack');
   const dots = document.getElementById('vBannerDots');
   track.innerHTML = items.map((v, i) => {
@@ -276,8 +352,15 @@ async function sendVideoComment() {
   document.getElementById('cmtInput').value = '';
   try {
     const res = await API.post('/api/videos/' + currentVideoId + '/comments', { content });
-    showToast('评论成功' + (res.audit.status !== 'visible' ? '，' + res.audit.message : ''), res.audit.status === 'visible' ? 'success' : 'warning');
-    await loadComments(1);
+    // P1-2 六：按真实审核结果提示，降级时明确告知审核服务暂不可用
+    if (res.audit && res.audit.status === 'blocked') {
+      showToast('评论已被拦截：' + (res.audit.message || '内容违规'), 'error');
+    } else {
+      notifyAudit(res.audit, '评论成功');
+      const box = document.getElementById('vCmtAudit');
+      if (box) renderAuditBanner(box, res.audit);
+      await loadComments(1);
+    }
   } catch (e) {
     if (!e._toasted) showToast(e.message, 'error');
   }
@@ -334,12 +417,24 @@ async function sendDm() {
   document.getElementById('dmInput').value = '';
   try {
     const res = await API.post('/api/danmaku', { video_id: currentVideoId, content });
+    const dmStatus = (res.danmaku && res.danmaku.status) || res.status || '';
     if (res.blocked) {
-      showToast('违规弹幕已拦截：' + (res.audit.message || ''), 'error');
-      spawnBlockedNotice(content, res.audit.label);
+      showToast('违规弹幕已拦截：' + ((res.audit && res.audit.message) || ''), 'error');
+      spawnBlockedNotice(content, res.audit && res.audit.label);
+    } else if (dmStatus === 'visible' || dmStatus === 'warned') {
+      spawnDm(content, dmStatus, null, res.danmaku.id);
+      if (dmStatus !== 'visible') showToast((res.audit && res.audit.message) || '内容已通过审核（附提示）', 'warning');
     } else {
-      spawnDm(content, res.danmaku.status, null, res.danmaku.id);
-      if (res.danmaku.status !== 'visible') showToast(res.audit.message, res.danmaku.status === 'warned' ? 'warning' : 'warning');
+      // P0-2：待审弹幕不本地展示、也不推给其他观众，仅提示
+      // P1-2 六：区分审核服务降级与普通待复核，均给出可见提示（不静默、不假装成功）
+      const note = auditNotice(res.audit);
+      if (note && note.level === 'warning' && res.audit && res.audit.degraded) {
+        showToast('审核服务暂不可用：弹幕已暂缓待审，人工复核通过后展示', 'warning');
+      } else {
+        showToast(res.message || (note && note.text) || '已发送，审核通过后展示', 'warning');
+      }
+      const box = document.getElementById('dmAudit');
+      if (box) renderAuditBanner(box, res.audit);
     }
   } catch (e) { if (!e._toasted) showToast(e.message, 'error'); }
 }
@@ -370,12 +465,18 @@ async function demoBatch() {
     '支持国产数码品牌', 'cnm这弹幕真热', '今晚比赛真精彩',
   ];
   const res = await API.post('/api/danmaku/batch', { video_id: currentVideoId, texts: samples });
-  res.saved.forEach(d => spawnDm(d.content, d.status, null, d.id));
-  if (res.blocked.length) {
-    res.blocked.forEach(b => spawnBlockedNotice(b.text, b.audit.label));
-    showToast(`批量发送完成：${res.saved.length} 条正常折叠，${res.blocked.length} 条违规被拦截`, 'warning');
+  const savedList = res.saved || [];
+  const pendingList = res.pending || [];
+  const blockedList = res.blocked || [];
+  savedList.forEach(d => spawnDm(d.content, d.status, null, d.id));
+  blockedList.forEach(b => spawnBlockedNotice(b.text, b.audit && b.audit.label));
+  if (pendingList.length) {
+    // P0-2：待审条目既不在本机展示，也不会推给其他观众
+    showToast(res.message || `已发送，其中 ${pendingList.length} 条待审核通过后展示`, 'warning');
+  } else if (blockedList.length) {
+    showToast(res.message || `批量发送完成：${savedList.length} 条已展示，${blockedList.length} 条违规被拦截`, 'warning');
   } else {
-    showToast('批量发送完成，全部通过审核', 'success');
+    showToast(res.message || '批量发送完成，全部通过审核', 'success');
   }
 }
 
@@ -383,7 +484,230 @@ function clearDm() {
   document.getElementById('dmLayer').innerHTML = '';
 }
 
+/* ===== 内容处置与互动闭环：视频作者编辑/下架/上架、评论删除、楼中楼回复 ===== */
+window.__vMe = null;
+window.__vReplyTo = 0;
+window.__curVideo = null;
+
+function __vCanManage() {
+  const m = window.__vMe, v = window.__curVideo;
+  if (!m || !v) return false;
+  return m.id === v.user_id || m.role === 'admin';
+}
+
+/* 包装 renderVideoInfo：缓存当前视频对象，渲染后按身份注入作者入口 */
+const __origRenderVideoInfo = renderVideoInfo;
+renderVideoInfo = function (v) {
+  window.__curVideo = v;
+  __origRenderVideoInfo(v);
+  injectVideoManageBtns();
+};
+
+function injectVideoManageBtns() {
+  const row = document.querySelector('#vInfo .v-info-row');
+  if (!row || !__vCanManage() || document.getElementById('vManageSlot')) return;
+  const v = window.__curVideo;
+  const st = v.status || 'approved';
+  let chip = '';
+  if (st === 'pending') chip = '<span class="chip" style="background:#fff7e6;color:#ad6800">审核中</span>';
+  else if (st === 'rejected') chip = '<span class="chip blocked">已驳回</span>';
+  else if (st === 'offline') chip = '<span class="chip" style="background:#f5f5f5;color:#666">已下架</span>';
+  const toggle = (st === 'offline')
+    ? `<button class="btn sm" id="vOnlineBtn" onclick="onlineVideo()">${getIcon('upload', 12)} 重新上架</button>`
+    : `<button class="btn sm" id="vOfflineBtn" onclick="offlineVideo()">${getIcon('ban', 12)} 下架</button>`;
+  const html = `<span id="vManageSlot" style="display:inline-flex;gap:6px;align-items:center">
+      ${chip}
+      <button class="btn sm" id="vEditBtn" onclick="openVideoEdit()">${getIcon('edit', 12)} 编辑</button>
+      ${toggle}
+    </span>`;
+  const reportBtn = row.querySelector('button.btn');
+  if (reportBtn) reportBtn.insertAdjacentHTML('beforebegin', html);
+  else row.insertAdjacentHTML('beforeend', html);
+}
+
+function openVideoEdit() {
+  if (!__vCanManage()) return;
+  const v = window.__curVideo;
+  const old = document.getElementById('vEditBox');
+  if (old) old.remove();
+  document.getElementById('vInfo').insertAdjacentHTML('beforeend', `
+    <div id="vEditBox" style="border:1px solid var(--line,#e5e5e5);border-radius:10px;padding:14px;margin-top:12px;background:#fafafa">
+      <div class="hint" style="margin:0 0 10px">编辑视频信息：标题或简介变更后需重新审核，通过前不会在公开列表展示</div>
+      <input class="form-input" id="veTitle" style="width:100%;margin-bottom:8px" placeholder="标题">
+      <input class="form-input" id="veCategory" style="width:100%;margin-bottom:8px" placeholder="分类">
+      <textarea class="form-input" id="veDesc" style="width:100%;height:110px;margin-bottom:10px" placeholder="简介"></textarea>
+      <div style="display:flex;gap:8px">
+        <button class="btn primary" onclick="saveVideoEdit()">保存修改</button>
+        <button class="btn" onclick="closeVideoEdit()">取消</button>
+      </div>
+    </div>`);
+  document.getElementById('veTitle').value = v.title || '';
+  document.getElementById('veCategory').value = v.category || '';
+  document.getElementById('veDesc').value = v.description || '';
+  document.getElementById('vEditBox').scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+function closeVideoEdit() {
+  const box = document.getElementById('vEditBox');
+  if (box) box.remove();
+}
+
+async function saveVideoEdit() {
+  const v = window.__curVideo;
+  if (!v) return;
+  const title = document.getElementById('veTitle').value.trim();
+  const description = document.getElementById('veDesc').value.trim();
+  const category = document.getElementById('veCategory').value.trim();
+  if (!title) { showToast('标题不能为空', 'warning'); return; }
+  try {
+    const res = await API.put('/api/videos/' + v.id, { title, description, category });
+    closeVideoEdit();
+    const st = res.video && res.video.status;
+    if (st === 'pending') showToast('视频信息已保存，需重新审核后展示', 'warning');
+    else showToast('视频信息已保存', 'success');
+    await playVideo(v.id);
+  } catch (e) { if (!e._toasted) showToast(e.message, 'error'); }
+}
+
+async function offlineVideo() {
+  const v = window.__curVideo;
+  if (!v) return;
+  if (!confirm('确定下架该视频？下架后视频将从公开列表、搜索与播放接口中消失，可随时重新上架。')) return;
+  try {
+    await API.post('/api/videos/' + v.id + '/offline', {});
+    showToast('视频已下架', 'success');
+    await playVideo(v.id);
+  } catch (e) { if (!e._toasted) showToast(e.message, 'error'); }
+}
+
+async function onlineVideo() {
+  const v = window.__curVideo;
+  if (!v) return;
+  try {
+    await API.post('/api/videos/' + v.id + '/online', {});
+    showToast('已提交重新上架，等待审核通过后展示', 'warning');
+    await playVideo(v.id);
+  } catch (e) { if (!e._toasted) showToast(e.message, 'error'); }
+}
+
+/* 楼中楼：单条视频评论 */
+function vCmtItem(c, isReply) {
+  const folded = (c.status === 'folded' || c.status === 'banned')
+    ? `<div class="folded-line">该评论因违规已${c.status === 'banned' ? '封禁' : '折叠'} ${esc(c.content)} <button class="btn sm" onclick="openAppeal('video_comment', ${c.id})">申诉</button></div>`
+    : '';
+  const warned = c.status === 'warned' ? '<span class="chip warned">低危提示</span>' : '';
+  const ops = [];
+  if (isLogin()) ops.push(`<button class="btn sm" onclick="openVReply(${c.id}, '${(c.nickname || '').replace(/'/g, "\\'")}')">回复</button>`);
+  if (__vCanDelete(c)) ops.push(`<button class="btn sm" onclick="deleteVideoComment(${c.id})">删除</button>`);
+  return `<div class="comment"${isReply ? ' style="margin-left:34px;border-left:2px solid var(--line,#eee);padding-left:12px"' : ''}>
+      <div class="c-head">${userLink(c.user_id, `<span class="avatar">${esc((c.nickname || '?').slice(0, 1))}</span><span class="c-name">${esc(c.nickname || '')}</span>`)} ${warned}
+        <span class="c-time" style="margin-left:auto">${timeAgo(c.created_at)}</span>
+        ${ops.join('')}
+        <button class="btn sm" onclick="reportTarget('video_comments', ${c.id}, '该评论涉嫌违规，请审核')">举报</button></div>
+      ${folded ? '' : `<div class="c-body ${c.status === 'folded' ? 'folded' : (c.status === 'warned' ? 'warned' : '')}">${esc(c.content)}</div>`}
+      ${folded}
+    </div>`;
+}
+
+function __vCanDelete(c) {
+  const m = window.__vMe, v = window.__curVideo;
+  if (!m) return false;
+  return m.id === c.user_id || (v && m.id === v.user_id) || m.role === 'admin';
+}
+
+/* 覆盖评论渲染：修复原先单引号模板不插值的缺陷，并按 parent_id 渲染两级楼中楼 */
+renderComments = function () {
+  const el = document.getElementById('cmtList');
+  const all = el._all || [];
+  if (!all.length) { renderEmpty(el, '暂无评论，来抢沙发'); return; }
+  const tops = all.filter(c => !c.parent_id);
+  const orphan = all.filter(c => c.parent_id && !all.some(t => t.id === c.parent_id));
+  const out = [];
+  tops.forEach(t => {
+    out.push(vCmtItem(t, false));
+    all.filter(c => c.parent_id === t.id).forEach(k => out.push(vCmtItem(k, true)));
+  });
+  orphan.forEach(c => out.push(vCmtItem(c, true)));
+  el.innerHTML = out.join('');
+};
+
+function vReplyBar() {
+  let bar = document.getElementById('vReplyBar');
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.id = 'vReplyBar';
+    bar.className = 'hint';
+    bar.style.cssText = 'display:none;margin:6px 0';
+    const row = document.getElementById('cmtInput').parentElement;
+    row.parentElement.insertBefore(bar, row);
+  }
+  return bar;
+}
+function openVReply(cid, name) {
+  if (!isLogin()) { showToast('请先登录', 'warning'); location.href = 'login.html'; return; }
+  window.__vReplyTo = cid;
+  const bar = vReplyBar();
+  bar.innerHTML = `正在回复 @${esc(name)} <button class="btn sm" onclick="clearVReply()">取消回复</button>`;
+  bar.style.display = 'block';
+  const input = document.getElementById('cmtInput');
+  input.focus();
+  input.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+function clearVReply() {
+  window.__vReplyTo = 0;
+  const bar = document.getElementById('vReplyBar');
+  if (bar) { bar.style.display = 'none'; bar.innerHTML = ''; }
+}
+
+async function deleteVideoComment(cid) {
+  const v = window.__curVideo;
+  if (!v) return;
+  if (!confirm('确定删除这条评论？其下的回复会一并删除。')) return;
+  try {
+    const res = await API.del('/api/videos/' + v.id + '/comments/' + cid);
+    showToast(`已删除 ${res.removed || 1} 条评论`, 'success');
+    if (window.__vReplyTo === cid) clearVReply();
+    await loadComments(1);
+  } catch (e) { if (!e._toasted) showToast(e.message, 'error'); }
+}
+
+/* 覆盖发表评论：带 parent_id 实现楼中楼 */
+sendVideoComment = async function () {
+  if (!isLogin()) { showToast('请先登录', 'warning'); location.href = 'login.html'; return; }
+  if (!currentVideoId) { showToast('请先选择视频', 'warning'); return; }
+  const content = document.getElementById('cmtInput').value.trim();
+  if (!content) { showToast('评论内容不能为空', 'warning'); return; }
+  const wasReply = window.__vReplyTo > 0;
+  const payload = { content };
+  if (wasReply) payload.parent_id = window.__vReplyTo;
+  document.getElementById('cmtInput').value = '';
+  try {
+    const res = await API.post('/api/videos/' + currentVideoId + '/comments', payload);
+    clearVReply();
+    if (res.audit && res.audit.status === 'blocked') {
+      showToast('评论已被拦截：' + (res.audit.message || '内容违规'), 'error');
+    } else {
+      notifyAudit(res.audit, wasReply ? '回复成功' : '评论成功');
+      const box = document.getElementById('vCmtAudit');
+      if (box) renderAuditBanner(box, res.audit);
+      await loadComments(1);
+    }
+  } catch (e) { if (!e._toasted) showToast(e.message, 'error'); }
+};
+
+API.get('/api/auth/me').then(r => {
+  window.__vMe = (r && r.user) || null;
+  injectVideoManageBtns();
+}).catch(() => { window.__vMe = null; });
+
 init().catch(e => { if (!e._toasted) showToast(e.message, 'error'); });
+</script>
+<script>
+/* 修复（第二项）：页面加载即查询审核服务可用性，离线时在入口附近常驻提示，
+   不再等用户提交后才发现审核不可用（提交后的提示也不会 2 秒消失）。 */
+document.addEventListener('DOMContentLoaded', function () {
+  if (typeof watchAuditBanner === 'function') watchAuditBanner(['dmAudit', 'vCmtAudit']);
+});
 </script>
 </body>
 </html>

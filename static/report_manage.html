@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>举报处理台 - SomeWhere社区</title>
+<meta name="description" content="SomeWhere社区举报处理台（管理员专用）：查看用户举报、核对被举报内容并标记处置。">
+
+<link rel="stylesheet" href="common.css?v=20261219a">
+
+</head>
+<body>
+<div class="nav" id="nav"></div>
+
+<div class="page" style="flex-direction:column;max-width:1100px" id="reportPage">
+  <div class="card" style="width:100%">
+    <div class="card-title" data-icon="settings">管理导航</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button class="btn sm" onclick="go('review_queue.html')">存疑队列</button>
+      <button class="btn primary sm" onclick="go('report_manage.html')">举报处理</button>
+      <button class="btn sm" onclick="go('appeal_review.html')">申诉复核</button>
+      <button class="btn sm" onclick="go('banned_words_admin.html')">敏感词管理</button>
+      <button class="btn sm" onclick="go('admin.html')">审核台</button>
+      <button class="btn sm" onclick="go('video_review.html')">视频审核</button>
+      <button class="btn sm" onclick="go('user_manage.html')">用户管理</button>
+      <button class="btn sm" onclick="go('audit_logs.html')">审计日志</button>
+    </div>
+  </div>
+
+  <div class="card" style="width:100%">
+    <div class="card-title" data-icon="ban">用户举报处理 <span class="hint" id="reportMeta"></span></div>
+
+    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:12px;padding-bottom:12px;border-bottom:1px solid #eeeeee">
+      <div>
+        <div class="hint" style="margin:0 0 4px">状态</div>
+        <select class="form-input" id="fStatus" style="min-width:110px">
+          <option value="pending" selected>待处理</option>
+          <option value="resolved">已处理</option>
+          <option value="all">全部</option>
+        </select>
+      </div>
+      <button class="btn primary" onclick="reload()" data-icon="search">查询</button>
+      <span style="flex:1"></span>
+      <div>
+        <div class="hint" style="margin:0 0 4px">处置备注（选填，≤200 字）</div>
+        <input class="form-input" id="fNote" maxlength="200" placeholder="如：已核实，内容已折叠" style="min-width:230px">
+      </div>
+      <button class="btn primary" id="btnBatch" onclick="batchResolve()" disabled>批量标记已处理</button>
+      <span class="hint" id="selInfo"></span>
+      <button class="btn sm" onclick="go('review_queue.html')">去存疑队列处置内容</button>
+    </div>
+
+    <table class="grid">
+      <thead><tr>
+        <th style="width:34px"><input type="checkbox" id="ckAll" onchange="toggleAll(this)" title="全选本页待处理举报"></th>
+        <th>ID</th><th>内容类型</th><th>目标</th><th>举报理由</th><th>举报人</th><th>被举报内容</th><th>内容作者</th><th>举报时间</th><th>状态</th><th>操作</th>
+      </tr></thead>
+      <tbody id="reportBody"><tr><td colspan="11" style="text-align:center;color:var(--fg-3)">加载中...</td></tr></tbody>
+    </table>
+
+    <div style="display:flex;gap:10px;align-items:center;margin-top:12px;flex-wrap:wrap">
+      <button class="btn sm" id="btnPrev" onclick="prevPage()">上一页</button>
+      <span class="hint" id="pageInfo"></span>
+      <button class="btn sm" id="btnNext" onclick="nextPage()">下一页</button>
+    </div>
+
+    <div class="hint" style="margin-top:10px;line-height:1.7">
+      处置说明：标记已处理只会把这条举报记为已处理，不会改变被举报内容的折叠或封禁状态。如需处置内容本身，请到
+      <a href="review_queue.html">存疑队列</a> 或对应内容页操作；同一内容累计 3 条待处理举报会自动进入存疑队列，等待人工复核。
+    </div>
+  </div>
+</div>
+
+<!-- 举报详情弹层 -->
+<div id="detailModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.62);z-index:99;align-items:center;justify-content:center;padding:20px">
+  <div style="background:#ffffff;border:1px solid #e5e5e5;border-radius:12px;padding:18px 20px;width:min(760px,94vw);max-height:86vh;overflow:auto">
+    <div style="display:flex;align-items:center;margin-bottom:12px">
+      <div style="font-weight:700;font-size:16px">举报详情 <span class="hint" id="detailTitle"></span></div>
+      <span style="flex:1"></span>
+      <button class="btn sm" onclick="closeDetail()">关闭</button>
+    </div>
+    <div id="detailBody"><div class="empty-tip">加载中...</div></div>
+  </div>
+</div>
+
+<script src="icons.js?v=20261218f"></script>
+<script src="api.js?v=20261031"></script>
+<script src="ui.js?v=20261218e"></script>
+<script>
+renderNav();
+if (typeof applyIcons === 'function') applyIcons();
+
+const PAGE_SIZE = 20;
+let page = 1;
+let lastTotal = 0;
+let CACHE = {};
+
+/* target_type 口径 -> 中文（与后端 VALID_TARGETS 保持一致） */
+const TYPE_LABEL = {
+  posts: '帖子', post: '帖子',
+  videos: '视频', video: '视频',
+  danmaku: '弹幕',
+  comments: '评论', comment: '评论',
+  video_comments: '视频评论', video_comment: '视频评论',
+  live_messages: '直播弹幕', live_message: '直播弹幕', live: '直播弹幕'
+};
+function typeLabel(t) { return TYPE_LABEL[t] || t || '-'; }
+function go(url) { location.href = url; }
+
+const me = currentUser();
+if (!me || me.role !== 'admin') {
+  document.getElementById('reportPage').innerHTML = '<div class="card" style="width:100%"><div class="empty-tip">该页面仅对管理员开放，请使用管理员账号登录后再访问。<br><br><a href="login.html"><button class="btn primary">' + getIcon('user', 14) + ' 去登录</button></a></div></div>';
+} else {
+  loadReports();
+}
+
+function curStatus() { return document.getElementById('fStatus').value; }
+function reload() { page = 1; loadReports(); }
+function prevPage() { if (page > 1) { page--; loadReports(); } }
+function nextPage() { if (page * PAGE_SIZE < lastTotal) { page++; loadReports(); } }
+
+async function loadReports() {
+  const tb = document.getElementById('reportBody');
+  tb.innerHTML = '<tr><td colspan="11" style="text-align:center;color:var(--fg-3)">加载中...</td></tr>';
+  try {
+    const res = await API.get('/api/admin/reports?status=' + encodeURIComponent(curStatus()) + '&page=' + page + '&page_size=' + PAGE_SIZE);
+    const items = res.items || [];
+    lastTotal = res.total || 0;
+    CACHE = {};
+    items.forEach(function (r) { CACHE[r.id] = r; });
+
+    const totalPages = Math.max(1, Math.ceil(lastTotal / PAGE_SIZE));
+    document.getElementById('reportMeta').textContent = '共 ' + lastTotal + ' 条';
+    document.getElementById('pageInfo').textContent = '第 ' + page + ' / ' + totalPages + ' 页';
+    document.getElementById('btnPrev').disabled = page <= 1;
+    document.getElementById('btnNext').disabled = page * PAGE_SIZE >= lastTotal;
+
+    if (!items.length) {
+      tb.innerHTML = '<tr><td colspan="11"><div class="empty-tip">当前筛选条件下没有举报记录</div></td></tr>';
+      return;
+    }
+    tb.innerHTML = items.map(function (r) {
+      const who = r.reporter_nick || r.reporter_name || '';
+      const owner = r.target_owner ? (r.target_owner.nickname || r.target_owner.username || '') : '';
+      const statusChip = r.status === 'pending'
+        ? '<span class="chip warned">待处理</span>'
+        : '<span class="chip ok">已处理</span>';
+      const noteTip = r.handled_note ? '<div class="hint" style="margin-top:4px">备注：' + esc(r.handled_note) + '</div>' : '';
+      const op = '<button class="btn sm" onclick="openDetail(' + r.id + ')">详情</button>' +
+        (r.status === 'pending' ? ' <button class="btn primary sm" onclick="resolveReport(' + r.id + ')">标记已处理</button>' : '');
+      const ck = r.status === 'pending'
+        ? '<input type="checkbox" class="ckRow" value="' + r.id + '" onchange="updateSelInfo()">'
+        : '<input type="checkbox" disabled title="已处理">';
+      return '<tr>' +
+        '<td>' + ck + '</td>' +
+        '<td>' + r.id + '</td>' +
+        '<td>' + esc(typeLabel(r.target_type)) + '</td>' +
+        '<td>#' + r.target_id + '</td>' +
+        '<td style="max-width:170px;word-break:break-all">' + esc(r.reason || '-') + '</td>' +
+        '<td>' + (r.user_id ? userLink(r.user_id, esc(who)) : esc(who || '-')) + '</td>' +
+        '<td style="max-width:260px;word-break:break-all">' + esc(r.target_content || '（内容不存在或已删除）') + '</td>' +
+        '<td>' + esc(owner || '-') + '</td>' +
+        '<td>' + timeAgo(r.created_at) + '</td>' +
+        '<td>' + statusChip + noteTip + '</td>' +
+        '<td>' + op + '</td>' +
+        '</tr>';
+    }).join('');
+    updateSelInfo();
+  } catch (e) {
+    let msg = '请求失败，请稍后重试。';
+    if (e && e.status === 403) msg = '当前账号不是管理员，无法查看举报列表。';
+    tb.innerHTML = '<tr><td colspan="11"><div class="empty-tip">' + esc(msg) +
+      ' <button class="btn sm" onclick="loadReports()">重试</button></div></td></tr>';
+  }
+}
+
+function openDetail(id) {
+  const r = CACHE[id];
+  if (!r) { showToast('记录已过期，请刷新列表', 'warning'); return; }
+  document.getElementById('detailTitle').textContent = '#' + r.id;
+  const owner = r.target_owner ? (r.target_owner.nickname || '') + '（' + (r.target_owner.username || '') + '）' : '-';
+  const rows = [
+    ['举报 ID', r.id],
+    ['举报人', (r.reporter_nick || '') + '（' + (r.reporter_name || '') + '）'],
+    ['举报时间', r.created_at || '-'],
+    ['状态', r.status === 'pending' ? '待处理' : '已处理'],
+    ['处理时间', r.handled_at || '-'],
+    ['处置备注', r.handled_note || '-'],
+    ['内容类型', typeLabel(r.target_type)],
+    ['目标编号', '#' + r.target_id],
+    ['内容作者', owner]
+  ].map(function (x) {
+    return '<tr><th style="width:110px">' + esc(x[0]) + '</th><td>' + esc(String(x[1])) + '</td></tr>';
+  }).join('');
+  document.getElementById('detailBody').innerHTML =
+    '<table class="grid" style="margin-bottom:12px">' + rows + '</table>' +
+    '<div class="hint" style="margin:0 0 4px">举报理由</div>' +
+    '<div style="border:1px solid #eeeeee;border-radius:8px;padding:10px;margin-bottom:12px;word-break:break-all">' + esc(r.reason || '（举报人未填写理由）') + '</div>' +
+    '<div class="hint" style="margin:0 0 4px">被举报内容（当前内容）</div>' +
+    '<div style="border:1px solid #eeeeee;border-radius:8px;padding:10px;margin-bottom:12px;word-break:break-all">' + esc(r.target_content || '（内容不存在或已删除）') + '</div>' +
+    '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+    (r.status === 'pending' ? '<button class="btn primary sm" onclick="resolveReport(' + r.id + ')">标记已处理</button>' : '') +
+    '<button class="btn sm" onclick="go(\'review_queue.html\')">去存疑队列处置内容</button>' +
+    '<button class="btn sm" onclick="closeDetail()">关闭</button>' +
+    '</div>' +
+    '<div class="hint" style="margin-top:10px">如需查看更完整的上下文与判定依据，请到存疑队列查看同一内容的复核记录。</div>';
+  document.getElementById('detailModal').style.display = 'flex';
+}
+
+function closeDetail() { document.getElementById('detailModal').style.display = 'none'; }
+
+async function resolveReport(id) {
+  const note = curNote();
+  let tip = '确认把举报 #' + id + ' 标记为「已处理」？\n\n举报将记为已处理，被举报内容不会被删除或折叠。';
+  if (note) tip += '\n处置备注：' + note;
+  if (!confirm(tip)) return;
+  try {
+    await API.post('/api/admin/reports/' + id + '/resolve', { note: note });
+    showToast('已标记为已处理', 'success');
+    closeDetail();
+    loadReports();
+  } catch (e) {
+    if (e && e.status === 403) showToast('当前账号不是管理员，无法执行处置', 'error');
+    else if (e && e.status === 400) showToast('该举报已处理，无需重复操作', 'warning');
+    else showToast('处置失败，请稍后重试', 'error');
+  }
+}
+
+/* ---------- 批量处置 ---------- */
+function curNote() {
+  const el = document.getElementById('fNote');
+  return el ? (el.value || '').trim() : '';
+}
+function selectedIds() {
+  return Array.prototype.slice.call(document.querySelectorAll('.ckRow:checked'))
+    .map(function (x) { return parseInt(x.value, 10); })
+    .filter(function (n) { return n > 0; });
+}
+function toggleAll(el) {
+  document.querySelectorAll('.ckRow').forEach(function (x) { x.checked = !!el.checked; });
+  updateSelInfo();
+}
+function updateSelInfo() {
+  const n = selectedIds().length;
+  const info = document.getElementById('selInfo');
+  const btn = document.getElementById('btnBatch');
+  if (info) info.textContent = n ? ('已选 ' + n + ' 条') : '';
+  if (btn) btn.disabled = n === 0;
+  const all = document.getElementById('ckAll');
+  const rows = document.querySelectorAll('.ckRow');
+  if (all) all.checked = rows.length > 0 && n === rows.length;
+}
+async function batchResolve() {
+  const ids = selectedIds();
+  if (!ids.length) { showToast('请先勾选要处置的举报', 'warning'); return; }
+  const note = curNote();
+  let tip = '确认把选中的 ' + ids.length + ' 条举报标记为「已处理」？\n\n举报将记为已处理，被举报内容不会被删除或折叠。';
+  if (note) tip += '\n处置备注：' + note;
+  if (!confirm(tip)) return;
+  try {
+    const res = await API.post('/api/admin/reports/batch_resolve', { report_ids: ids, note: note });
+    showToast('批量处置完成：成功 ' + (res.processed || 0) + ' 条，跳过 ' + (res.skipped || 0) + ' 条', 'success');
+    const all = document.getElementById('ckAll');
+    if (all) all.checked = false;
+    loadReports();
+  } catch (e) {
+    if (e && e.status === 403) showToast('当前账号不是管理员，无法执行处置', 'error');
+    else if (e && e.status === 400) showToast((e.detail || '参数不合法'), 'warning');
+    else showToast('批量处置失败，请稍后重试', 'error');
+  }
+}
+</script>
+</body>
+</html>

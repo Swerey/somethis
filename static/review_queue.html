@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
@@ -6,7 +6,7 @@
 <title>存疑审核队列 - SomeWhere社区</title>
 <meta name="description" content="SomeWhere社区存疑审核队列（管理员专用）。">
 
-<link rel="stylesheet" href="common.css?v=20261029">
+<link rel="stylesheet" href="common.css?v=20261219a">
 
 </head>
 <body>
@@ -44,6 +44,7 @@
           <option value="video_comment">视频评论</option>
           <option value="danmaku">弹幕</option>
           <option value="live">直播</option>
+          <option value="live_room_title">开播标题</option>
         </select>
       </div>
       <div>
@@ -94,9 +95,9 @@
   </div>
 </div>
 
-<script src="icons.js?v=20261029"></script>
-<script src="api.js?v=20261029"></script>
-<script src="ui.js?v=20261029"></script>
+<script src="icons.js?v=20261218f"></script>
+<script src="api.js?v=20261031"></script>
+<script src="ui.js?v=20261218e"></script>
 <script>
 renderNav();
 const u = currentUser();
@@ -180,6 +181,7 @@ async function loadQueue() {
 
 function srcChip(t) {
   if (t === 'danmaku') return '<span class="chip folded">弹幕</span>';
+  if (t === 'live_room_title') return '<span class="chip folded">开播标题</span>';
   if (t === 'live') return '<span class="chip blocked">直播</span>';
   if (t === 'video_comment') return '<span class="chip warned">视频评论</span>';
   if (t === 'comment') return '<span class="chip warned">评论</span>';
@@ -242,7 +244,7 @@ async function openCtx(id) {
       </div>
       <div style="background:var(--bg-soft);border:1px solid #ececec;border-radius:8px;padding:10px 12px;margin-bottom:12px">
         <div class="hint" style="margin:0 0 4px">来源内容（${esc(rv.source_type)} #${rv.source_id || ''}）</div>
-        ${ctx ? `<div style="word-break:break-all">${esc(String(ctx.content || ctx.title || JSON.stringify(ctx)).slice(0, 500))}</div>` : '<div style="color:var(--fg-3)">来源记录不存在或已被删除</div>'}
+        ${ctx ? `<div style="word-break:break-all">${esc(String(ctx.content || ctx.title || JSON.stringify(ctx)).slice(0, 500))}</div>` : ((res.context && res.context.no_restore) ? `<div style="color:var(--fg-3)">${esc((res.context && res.context.no_restore_reason) || '该来源无内容实体（仅留痕待审）')}，处置不影响任何内容表</div>` : '<div style="color:var(--fg-3)">来源记录不存在或已被删除</div>')}
       </div>
       <div style="background:var(--bg-soft);border:1px solid #ececec;border-radius:8px;padding:10px 12px;margin-bottom:12px">
         <div class="hint" style="margin:0 0 4px">用户信息</div>

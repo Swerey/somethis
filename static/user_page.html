@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
@@ -6,7 +6,7 @@
 <title>用户主页 - SomeWhere社区</title>
 <meta name="description" content="SomeWhere社区用户主页，查看TA的帖子与动态。">
 
-<link rel="stylesheet" href="common.css?v=20261029">
+<link rel="stylesheet" href="common.css?v=20261219a">
 
 </head>
 <body>
@@ -28,9 +28,9 @@
   </div>
 </div>
 
-<script src="icons.js?v=20261029"></script>
-<script src="api.js?v=20261029"></script>
-<script src="ui.js?v=20261029"></script>
+<script src="icons.js?v=20261218f"></script>
+<script src="api.js?v=20261031"></script>
+<script src="ui.js?v=20261218e"></script>
 <script>
 renderNav('user');
 const targetId = Number(new URLSearchParams(location.search).get('id'));
@@ -43,12 +43,10 @@ let profileData = null;
 if (!targetId) {
   document.getElementById('userPage').innerHTML = '<div class="card" style="width:100%"><div class="empty-tip">无效的用户链接<br><br><a href="index.html"><button class="btn primary">' + getIcon('home', 14) + ' 返回首页</button></a></div></div>';
 } else {
-  const me = currentUser();
-  if (me && me.id === targetId) {
-    location.replace('profile.html');
-  } else {
-    loadProfile();
-  }
+  // 修复（第四项）：访问自己的主页不再整页跳转 profile.html —— 原来一跳到 profile.html，
+  // 自己的帖子/视频聚合、关注/粉丝数据全都看不到，下面 is_self 分支成了死代码。
+  // 现在自己主页照常渲染，关注按钮由 followBtnHtml 按 is_self 隐藏并显示提示；profile.html 仍可从导航进入。
+  loadProfile();
 }
 
 async function loadProfile() {
@@ -59,6 +57,13 @@ async function loadProfile() {
       ? `<img loading="lazy" class="avatar" style="width:72px;height:72px;font-size:30px;object-fit:cover" src="${esc(u.avatar)}" alt="" onerror="this.outerHTML='<span class=\\'avatar\\' style=\\'width:72px;height:72px;font-size:30px\\'>${esc((u.nickname || '?').slice(0, 1))}</span>'">`
       : `<span class="avatar" style="width:72px;height:72px;font-size:30px">${esc((u.nickname || '?').slice(0, 1))}</span>`;
     document.getElementById('userMeta').textContent = '共' + (u.post_count ?? 0) + ' 帖 · ' + (u.video_count ?? 0) + ' 视频';
+    // P1-2 五：关注状态（后端 /api/users/{id} 回显 following / is_self / can_follow）
+    const props = {
+      following: !!u.following,
+      is_self: !!u.is_self,
+      can_follow: u.can_follow !== false,
+      follower_count: u.follower_count ?? 0,
+    };
     document.getElementById('profileBox').innerHTML = `
       <div style="display:flex;align-items:center;gap:18px;flex-wrap:wrap">
         ${avatarHtml}
@@ -74,11 +79,57 @@ async function loadProfile() {
           </div>
         </div>
         <a href="index.html"><button class="btn">${getIcon('home', 13)} 返回首页</button></a>
-      </div>`;
+      </div>
+      <div class="follow-row" id="followRow">${followBtnHtml(props)}</div>`;
     await loadList(1);
   } catch (e) {
     if (!e._toasted) showToast(e.message, 'error');
     document.getElementById('userPage').innerHTML = '<div class="card" style="width:100%"><div class="empty-tip">加载失败：' + esc(e.message) + '<br><br><a href="index.html"><button class="btn primary">' + getIcon('home', 14) + ' 返回首页</button></a></div></div>';
+  }
+}
+
+/* ===== P1-2 五：关注/取消关注入口（对接 POST /api/users/{id}/follow 切换语义） ===== */
+let followState = { following: false, can_follow: true, follower_count: 0 };
+
+function followBtnHtml(props) {
+  if (!props) props = followState;
+  if (props.is_self) {
+    return `<span class="hint" style="margin:0">这是你自己的主页</span>`;
+  }
+  if (!isLogin()) {
+    return `<button class="btn primary" type="button" onclick="requireLogin()">${getIcon('user', 14)} 登录后关注</button>`;
+  }
+  const label = props.following ? '已关注' : '关注';
+  const cls = props.following ? 'btn' : 'btn primary';
+  return `<button class="${cls}${props.following ? ' act-on' : ''}" type="button" id="followBtn" onclick="toggleFollow(this)">${getIcon('user', 14)} <span id="followLabel">${label}</span></button>
+    <span class="hint" style="margin:0">粉丝 <b id="followerCount">${props.follower_count ?? 0}</b></span>`;
+}
+
+function requireLogin() {
+  showToast('请先登录后再关注', 'warning');
+  setTimeout(() => { location.href = 'login.html'; }, 600);
+}
+
+async function toggleFollow(btn) {
+  if (!isLogin()) { requireLogin(); return; }
+  if (btn && btn.disabled) return;
+  if (btn) btn.disabled = true;
+  try {
+    const res = await API.post(`/api/users/${targetId}/follow`, {});
+    followState.following = !!res.following;
+    followState.follower_count = typeof res.follower_count === 'number' ? res.follower_count : followState.follower_count;
+    const row = document.getElementById('followRow');
+    if (row) row.innerHTML = followBtnHtml({ following: followState.following, can_follow: true, follower_count: followState.follower_count });
+    showToast(res.message || (res.following ? '已关注' : '已取消关注'), res.following ? 'success' : 'warning');
+    // 同步顶部关注/粉丝统计
+    const box = document.getElementById('profileBox');
+    if (box && profileData) {
+      profileData.following = followState.following;
+      profileData.follower_count = followState.follower_count;
+    }
+  } catch (e) {
+    if (!e._toasted) showToast(e.message, 'error');
+    if (btn) btn.disabled = false;
   }
 }
 

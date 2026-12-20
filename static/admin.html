@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
@@ -6,7 +6,7 @@
 <title>审核工作台 - SomeWhere社区</title>
 <meta name="description" content="SomeWhere社区审核工作台（管理员专用）。">
 
-<link rel="stylesheet" href="common.css?v=20261029">
+<link rel="stylesheet" href="common.css?v=20261219a">
 
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 </head>
@@ -14,6 +14,20 @@
 <div class="nav" id="nav"></div>
 
 <div class="page" style="flex-direction:column" id="adminPage">
+  <div class="card" style="width:100%">
+    <div class="card-title" data-icon="review">待办总览 <span class="hint" id="todoMeta"></span></div>
+    <div class="health-grid" id="todoGrid" style="grid-template-columns:repeat(4,1fr)">
+      <div class="health-item" style="cursor:pointer" onclick="location.href='review_queue.html'" title="点击进入存疑队列">
+        <div class="num red" id="tdReview">-</div><div class="lbl">存疑队列待审</div></div>
+      <div class="health-item" style="cursor:pointer" onclick="location.href='report_manage.html'" title="点击进入举报处理">
+        <div class="num orange" id="tdReport">-</div><div class="lbl">待处理举报</div></div>
+      <div class="health-item" style="cursor:pointer" onclick="location.href='appeal_review.html'" title="点击进入申诉复核">
+        <div class="num" id="tdAppeal">-</div><div class="lbl">待审申诉</div></div>
+      <div class="health-item" style="cursor:pointer" onclick="location.href='video_review.html'" title="点击进入视频审核">
+        <div class="num" id="tdVideo">-</div><div class="lbl">待审视频</div></div>
+    </div>
+  </div>
+
   <div class="card" style="width:100%">
     <div class="card-title" data-icon="settings">平台健康度</div>
     <div class="health-grid" id="healthGrid" style="grid-template-columns:repeat(6,1fr)">
@@ -67,9 +81,9 @@
   </div>
 </div>
 
-<script src="icons.js?v=20261029"></script>
-<script src="api.js?v=20261029"></script>
-<script src="ui.js?v=20261029"></script>
+<script src="icons.js?v=20261218f"></script>
+<script src="api.js?v=20261031"></script>
+<script src="ui.js?v=20261218e"></script>
 <script>
 renderNav();
 const u = currentUser();
@@ -95,6 +109,13 @@ async function loadAdmin() {
     document.getElementById('hRate').textContent = (s.block_rate ?? 0) + '%';
     document.getElementById('hLat').textContent = s.avg_latency_ms == null ? '-' : s.avg_latency_ms;
     document.getElementById('hContent').textContent = s.today_content_total ?? 0;
+
+    const todo = s.todo || {};
+    document.getElementById('tdReview').textContent = todo.pending_reviews ?? 0;
+    document.getElementById('tdReport').textContent = todo.pending_reports ?? 0;
+    document.getElementById('tdAppeal').textContent = todo.pending_appeals ?? 0;
+    document.getElementById('tdVideo').textContent = todo.pending_videos ?? 0;
+    document.getElementById('todoMeta').textContent = '合计 ' + (todo.total ?? 0) + ' 项待处理，点击卡片可直达对应处置台';
 
     const labels = (s.label_distribution || []).map(x => x.label);
     const counts = (s.label_distribution || []).map(x => x.cnt);

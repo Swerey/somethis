@@ -1,0 +1,617 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>搜索与 AI 助手 - SomeWhere社区</title>
+<meta name="description" content="SomeWhere社区搜索与 AI 助手：一个输入框自动分流，找内容走站内检索，问问题走本地模型对话。">
+
+<link rel="stylesheet" href="common.css?v=20261219a">
+
+<style>
+/* ===== 搜索 / AI 助手页（沿用全站黑白极简变量，不新增配色体系） ===== */
+.page.ag-page { flex-direction: column; }
+.ag-hero { width: 100%; }
+.ag-hero-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
+.ag-hero-title { font-size: 22px; font-weight: 900; letter-spacing: 1px; color: var(--fg); }
+.ag-hero-tag { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--primary); color: #ffffff; font-weight: 700; }
+.ag-hero-sub { font-size: 13px; color: var(--fg-2); line-height: 1.7; margin-bottom: 14px; }
+
+.ag-input-row { display: flex; gap: 10px; align-items: stretch; }
+.ag-input-row input {
+  flex: 1; min-width: 0; padding: 12px 14px; font-size: 14px; color: var(--fg);
+  background: #ffffff; border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+  outline: none; transition: var(--transition); font-family: inherit;
+}
+.ag-input-row input::placeholder { color: var(--fg-3); }
+.ag-input-row input:focus { border-color: var(--primary); box-shadow: 0 0 0 2px rgba(17,19,21,.08); }
+.ag-input-row button { flex: none; padding: 0 22px; font-size: 14px; }
+.ag-input-row button[disabled] { opacity: .55; cursor: not-allowed; }
+
+.ag-mode-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; min-height: 20px; }
+.ag-mode {
+  font-size: 11px; line-height: 1; padding: 5px 10px; border-radius: 999px;
+  border: 1px solid var(--border-strong); color: var(--fg-2); background: #ffffff; white-space: nowrap;
+}
+.ag-mode.chat { background: var(--primary); color: #ffffff; border-color: var(--primary); font-weight: 700; }
+.ag-mode.search { background: #ffffff; color: var(--fg); border-color: var(--primary); font-weight: 700; }
+.ag-mode.sm { padding: 3px 8px; font-size: 11px; }
+.ag-hint { font-size: 12px; color: var(--fg-3); }
+
+.ag-chips { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+.ag-chips .chip {
+  font-size: 12px; padding: 5px 12px; border-radius: 999px; cursor: pointer;
+  background: var(--bg-soft); border: 1px solid var(--border); color: var(--fg-2); transition: var(--transition);
+}
+.ag-chips .chip:hover { border-color: var(--primary); color: var(--fg); background: #ffffff; }
+
+/* 状态条：未登录 / 失败 / 降级提示 */
+.ag-status {
+  display: none; align-items: center; gap: 12px; flex-wrap: wrap;
+  width: 100%; margin-bottom: var(--gap); padding: 12px 16px; border-radius: var(--radius-sm);
+  font-size: 13px; line-height: 1.6; border: 1px solid var(--border-strong); background: #ffffff; color: var(--fg);
+  border-left: 4px solid var(--primary);
+}
+.ag-status.warning { border-left-color: var(--warning); }
+.ag-status.error { border-left-color: var(--danger); }
+.ag-status.ok { border-left-color: var(--success); }
+.ag-status > span { flex: 1; min-width: 200px; }
+
+/* 检索结果 */
+.ag-res-head { font-size: 13px; color: var(--fg-2); padding: 2px 0 14px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ag-res-head b { color: var(--fg); }
+.ag-res-item {
+  display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; margin-bottom: 10px;
+  background: #ffffff; border: 1px solid var(--border); border-radius: var(--radius-sm);
+  transition: var(--transition);
+}
+.ag-res-item:hover { border-color: var(--border-strong); box-shadow: 0 4px 14px rgba(17,19,21,.08); }
+.ag-badge {
+  flex: none; font-size: 11px; line-height: 1; padding: 4px 8px; border-radius: 4px;
+  background: var(--primary); color: #ffffff; font-weight: 700;
+}
+.ag-res-body { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.ag-res-title { font-size: 14px; font-weight: 700; color: var(--fg); line-height: 1.5; }
+.ag-res-snip { font-size: 12px; color: var(--fg-2); line-height: 1.6; }
+.ag-res-meta { font-size: 11px; color: var(--fg-3); }
+
+/* 对话区 */
+.ag-chat-title { display: flex; align-items: center; gap: 10px; }
+.ag-chat-title .ag-mode { margin-left: auto; }
+.ag-thread { display: flex; flex-direction: column; gap: 16px; }
+.ag-msg { display: flex; gap: 10px; align-items: flex-start; }
+.ag-msg.user { justify-content: flex-end; }
+.ag-avatar {
+  flex: none; width: 30px; height: 30px; border-radius: 50%; font-size: 12px; font-weight: 700;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: #ffffff; color: var(--fg); border: 1px solid var(--border-strong);
+}
+.ag-msg.user .ag-avatar { background: var(--primary); color: #ffffff; border-color: var(--primary); }
+.ag-msg .ag-wrap { min-width: 0; max-width: 88%; display: flex; flex-direction: column; gap: 8px; }
+.ag-msg.user .ag-bubble {
+  max-width: 88%; background: var(--primary); color: #ffffff; border-color: var(--primary);
+}
+.ag-bubble {
+  padding: 11px 14px; border-radius: var(--radius-sm); background: #ffffff;
+  border: 1px solid var(--border); font-size: 14px; line-height: 1.75; color: var(--fg);
+  white-space: pre-wrap; word-break: break-word;
+}
+.ag-thinking { color: var(--fg-3); font-size: 13px; }
+.ag-events:empty { display: none; }
+.ag-events { display: flex; gap: 8px; flex-wrap: wrap; }
+.ag-event {
+  font-size: 11px; color: var(--fg-2); background: var(--bg-soft);
+  border: 1px solid var(--border-soft); border-radius: 999px; padding: 3px 10px;
+}
+.ag-evidence:empty { display: none; }
+.ag-evidence { border: 1px solid var(--border-soft); background: var(--bg-soft); border-radius: var(--radius-sm); padding: 12px; }
+.ag-ev-title { font-size: 12px; font-weight: 700; color: var(--fg-2); margin-bottom: 10px; }
+.ag-ev-empty { font-size: 12px; color: var(--fg-3); }
+.ag-ev-item { display: flex; gap: 8px; align-items: flex-start; padding: 7px 0; border-top: 1px solid var(--border-soft); }
+.ag-ev-item:first-of-type { border-top: none; }
+.ag-ev-idx {
+  flex: none; width: 18px; height: 18px; border-radius: 4px; font-size: 11px; font-weight: 700;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: #ffffff; color: var(--fg); border: 1px solid var(--border-strong);
+}
+.ag-ev-body { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.ag-ev-h { font-size: 13px; font-weight: 700; color: var(--fg); line-height: 1.5; }
+.ag-ev-item:hover .ag-ev-h { text-decoration: underline; }
+.ag-ev-s { font-size: 12px; color: var(--fg-2); line-height: 1.6; }
+.ag-ev-m { font-size: 11px; color: var(--fg-3); }
+.ag-thread-meta { font-size: 12px; color: var(--fg-3); margin-top: 12px; min-height: 16px; }
+
+@media (max-width: 720px) {
+  .ag-input-row { flex-wrap: wrap; }
+  .ag-input-row input { flex-basis: 100%; }
+  .ag-input-row button { width: 100%; padding: 10px 0; }
+  .ag-msg .ag-wrap, .ag-msg.user .ag-bubble { max-width: 100%; }
+  .ag-hero-title { font-size: 19px; }
+}
+</style>
+</head>
+<body>
+<div class="nav" id="nav"></div>
+
+<div class="page ag-page">
+  <div class="card ag-hero">
+    <div class="ag-hero-head">
+      <div class="ag-hero-title">搜索 · AI 助手</div>
+      <span class="ag-hero-tag">单框两用</span>
+    </div>
+    <div class="ag-hero-sub">输入关键词或直接把问题说出来：平台会自动判断该走站内检索还是 AI 对话，不需要手动切换。</div>
+
+    <div class="ag-input-row">
+      <input id="agInput" type="text" autocomplete="off" maxlength="500" aria-label="搜索或提问" placeholder="输入关键词或问题，例如：库里 / 平台现在一共有多少帖子">
+      <button id="agGoBtn" class="btn primary" onclick="agSubmit()">查询</button>
+    </div>
+
+    <div class="ag-mode-row">
+      <span class="ag-mode" id="agModeBadge">自动判断</span>
+      <span class="ag-hint" id="agHint"></span>
+    </div>
+
+    <div class="ag-chips" id="agChips">
+      <span class="chip" onclick="agFill('库里')">库里</span>
+      <span class="chip" onclick="agFill('最近最热的视频是什么')">最近最热的视频是什么</span>
+      <span class="chip" onclick="agFill('平台现在一共有多少帖子')">平台现在一共有多少帖子</span>
+      <span class="chip" onclick="agFill('发帖有什么规则')">发帖有什么规则</span>
+    </div>
+  </div>
+
+  <div class="ag-status" id="agStatus"></div>
+
+  <div class="card" id="agSearchCard" style="display:none">
+    <div class="card-title">站内检索 <span class="ag-mode sm" id="agSearchMode" style="display:none"></span></div>
+    <div class="ag-res-head" id="agSearchHead"></div>
+    <div id="agSearchList"></div>
+  </div>
+
+  <div class="card" id="agChatCard" style="display:none">
+    <div class="card-title ag-chat-title">AI 对话
+      <span class="ag-mode sm" id="agChatMode">本地模型</span>
+      <button class="btn sm" id="agStopBtn" style="display:none" onclick="agStop()">停止生成</button>
+    </div>
+    <div class="ag-thread" id="agThread"></div>
+    <div class="ag-thread-meta" id="agThreadMeta"></div>
+  </div>
+</div>
+
+<script src="icons.js?v=20261218f"></script>
+<script src="api.js?v=20261031"></script>
+<script src="ui.js?v=20261218e"></script>
+<script>
+renderNav('agent');
+
+/* ================= 状态 ================= */
+const AG_TYPE = { post: '帖子', video: '视频', live: '直播' };
+const AG_MODE_TEXT = { hybrid: '混合检索', fts: '全文检索', fts_only: '全文检索', off: '未预检索' };
+const AG_SEARCH_MAX = 60;   // /api/search/route 与 /api/search/smart 的 q 上限均为 60 字
+
+let agHistory = [];        // [{role:'user'|'assistant', content}]
+let agBusy = false;
+let agRouteTimer = null;
+let agCtrl = null;
+
+const agInputEl = document.getElementById('agInput');
+const agGoBtn = document.getElementById('agGoBtn');
+const agModeBadge = document.getElementById('agModeBadge');
+const agHintEl = document.getElementById('agHint');
+const agStatusEl = document.getElementById('agStatus');
+const agSearchCard = document.getElementById('agSearchCard');
+const agSearchHead = document.getElementById('agSearchHead');
+const agSearchList = document.getElementById('agSearchList');
+const agSearchMode = document.getElementById('agSearchMode');
+const agChatCard = document.getElementById('agChatCard');
+const agChatMode = document.getElementById('agChatMode');
+const agThread = document.getElementById('agThread');
+const agThreadMeta = document.getElementById('agThreadMeta');
+const agStopBtn = document.getElementById('agStopBtn');
+
+function agEsc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+/* ================= 提示条（未登录 / 失败 / 降级） ================= */
+function agShowStatus(text, kind, action) {
+  if (!text) {
+    agStatusEl.style.display = 'none';
+    agStatusEl.innerHTML = '';
+    return;
+  }
+  const btn = action && action.href
+    ? `<a class="btn sm" href="${agEsc(action.href)}">${agEsc(action.label)}</a>`
+    : (action && action.label ? `<button class="btn sm" onclick="${action.onclick}">${agEsc(action.label)}</button>` : '');
+  agStatusEl.className = 'ag-status ' + (kind || '');
+  agStatusEl.innerHTML = `<span>${agEsc(text)}</span>${btn}`;
+  agStatusEl.style.display = 'flex';
+}
+
+/* ================= 模式徽章 ================= */
+function agSetMode(route, hint) {
+  if (route === 'chat') {
+    agModeBadge.textContent = '将走 AI 对话';
+    agModeBadge.className = 'ag-mode chat';
+  } else if (route === 'search') {
+    agModeBadge.textContent = '将走站内搜索';
+    agModeBadge.className = 'ag-mode search';
+  } else {
+    agModeBadge.textContent = '自动判断';
+    agModeBadge.className = 'ag-mode';
+  }
+  if (typeof hint === 'string') agHintEl.textContent = hint;
+}
+
+function agFill(text) {
+  agInputEl.value = text;
+  agInputEl.dispatchEvent(new Event('input'));
+  agInputEl.focus();
+}
+
+/* ================= 输入即时判定（/api/search/route，纯判定不查库） ================= */
+agInputEl.addEventListener('input', function () {
+  clearTimeout(agRouteTimer);
+  const v = agInputEl.value.trim();
+  if (!v) { agSetMode('', ''); return; }
+  if (!isLogin()) { agSetMode('', '未登录，登录后才会自动判定'); return; }
+  if (v.length > AG_SEARCH_MAX) {
+    // 判定接口 q 上限 60 字，超长输入直接按对话处理
+    agSetMode('chat', '问题较长，将直接进入 AI 对话');
+    return;
+  }
+  agRouteTimer = setTimeout(function () {
+    API.get('/api/search/route?q=' + encodeURIComponent(v)).then(function (d) {
+      const reasons = Array.isArray(d && d.reasons) ? d.reasons.filter(Boolean) : [];
+      agSetMode((d && d.route) || 'search', reasons.length ? '判定依据：' + reasons.join('、') : '');
+    }).catch(function () {
+      // 判定失败不影响提交，提交后按搜索处理
+      agSetMode('', '意图判定暂不可用，提交后按站内搜索处理');
+    });
+  }, 320);
+});
+
+agInputEl.addEventListener('keydown', function (e) {
+  if (e.key === 'Enter') { e.preventDefault(); agSubmit(); }
+});
+
+/* 本页覆盖导航搜索：全站顶部搜索落到本页，而不是回到首页参数 */
+window.navSearch = function () {
+  const kw = (document.getElementById('navKw') || {}).value || '';
+  const q = String(kw).trim();
+  if (!q) return;
+  const isChat = (typeof _navRoute !== 'undefined') && _navRoute === 'chat';
+  location.href = 'agent.html?q=' + encodeURIComponent(q) + (isChat ? '&mode=chat' : '');
+};
+
+/* ================= 提交 ================= */
+async function agSubmit() {
+  const q = (agInputEl.value || '').trim();
+  if (!q) { showToast('请输入关键词或问题', 'warning'); agInputEl.focus(); return; }
+  if (!isLogin()) {
+    agShowStatus('搜索与 AI 对话都需要登录后使用，登录后会回到这个页面。', 'warning', { label: '去登录', href: 'login.html' });
+    return;
+  }
+  if (agBusy) { showToast('上一条还在处理中，请稍候', 'info'); return; }
+
+  agSetBusy(true);
+  agShowStatus('');
+  try {
+    // 第一步：意图判定（纯判定接口，不查库；q 上限 60 字，超长直接走对话）
+    let route = 'search';
+    try {
+      if (q.length > AG_SEARCH_MAX) {
+        route = 'chat';
+        agSetMode('chat', '问题较长，已直接进入 AI 对话');
+      } else {
+        const r = await API.get('/api/search/route?q=' + encodeURIComponent(q));
+        route = (r && r.route) || 'search';
+        agSetMode(route, Array.isArray(r && r.reasons) && r.reasons.length ? '判定依据：' + r.reasons.join('、') : '');
+      }
+    } catch (e) {
+      route = 'search';
+    }
+
+    if (route === 'chat') {
+      await agChat(q);
+    } else {
+      await agSearch(q);
+    }
+  } catch (e) {
+    agShowStatus('请求失败：' + (e && e.message ? e.message : '未知错误') + '。可稍后重试，或换个关键词再试。', 'error', { label: '重试', onclick: 'agSubmit()' });
+  } finally {
+    agSetBusy(false);
+  }
+}
+
+function agSetBusy(busy) {
+  agBusy = busy;
+  agGoBtn.disabled = busy;
+  agGoBtn.textContent = busy ? '处理中…' : '查询';
+}
+
+/* ================= 站内检索（/api/search/smart，失败回落 /api/search） ================= */
+async function agSearch(q) {
+  agChatCard.style.display = 'none';
+  if (q.length > AG_SEARCH_MAX) {
+    q = q.slice(0, AG_SEARCH_MAX);
+    agShowStatus('检索词超过 ' + AG_SEARCH_MAX + ' 字，已按前 ' + AG_SEARCH_MAX + ' 字检索。', 'warning');
+  }
+  agSearchCard.style.display = 'block';
+  agSearchMode.style.display = 'none';
+  agSearchHead.textContent = '正在检索…';
+  agSearchList.innerHTML = '';
+
+  let d = null;
+  try {
+    d = await API.get('/api/search/smart?q=' + encodeURIComponent(q) + '&type=all&size=20&mode=hybrid');
+  } catch (e) {
+    // 智能检索不可用（例如向量模型未就绪）时，回落到纯全文检索，保证有结果
+    d = await API.get('/api/search?q=' + encodeURIComponent(q) + '&type=all&page=1&size=20');
+    agShowStatus('智能检索暂不可用，已回落到全文检索结果。', 'warning');
+  }
+
+  // 后端判定为对话意图时，尊重后端结论改走对话
+  if (d && d.route === 'chat') {
+    agSearchCard.style.display = 'none';
+    await agChat(q);
+    return;
+  }
+  agRenderResults(q, d || {});
+}
+
+function agRenderResults(q, d) {
+  const items = Array.isArray(d.items) ? d.items : [];
+  const total = typeof d.total === 'number' ? d.total : items.length;
+  const modeText = AG_MODE_TEXT[d.match_mode] || '';
+
+  if (modeText) {
+    agSearchMode.textContent = modeText;
+    agSearchMode.style.display = 'inline-block';
+  }
+  agSearchHead.innerHTML = items.length
+    ? `找到 <b>${total}</b> 条与「${agEsc(q)}」相关的内容`
+    : `没有找到与「${agEsc(q)}」相关的内容`;
+
+  if (!items.length) {
+    agSearchList.innerHTML = '<div class="empty-tip">换个关键词再试，或直接把问题写完整一点，走 AI 对话来回答</div>';
+    return;
+  }
+
+  agSearchList.innerHTML = items.map(function (it) {
+    const badge = AG_TYPE[it.source_type] || it.source_type || '内容';
+    const meta = [it.category || '', (it.score != null ? '相关度 ' + it.score : '')].filter(Boolean).join(' · ');
+    return `<a class="ag-res-item" href="${agEsc(it.url || '#')}">
+      <span class="ag-badge">${agEsc(badge)}</span>
+      <span class="ag-res-body">
+        <span class="ag-res-title">${agEsc(it.title || '')}</span>
+        ${it.snippet ? `<span class="ag-res-snip">${agEsc(it.snippet)}</span>` : ''}
+        ${meta ? `<span class="ag-res-meta">${agEsc(meta)}</span>` : ''}
+      </span>
+    </a>`;
+  }).join('');
+}
+
+/* ================= AI 对话（POST /api/agent/chat，SSE 流式） ================= */
+function agScroll() {
+  agThread.lastElementChild && agThread.lastElementChild.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+
+async function agChat(q) {
+  agSearchCard.style.display = 'none';
+  agChatCard.style.display = 'block';
+
+  // 用户消息
+  const userRow = document.createElement('div');
+  userRow.className = 'ag-msg user';
+  userRow.innerHTML = `<div class="ag-bubble">${agEsc(q)}</div><div class="ag-avatar">我</div>`;
+  agThread.appendChild(userRow);
+
+  // 助手消息容器
+  const botRow = document.createElement('div');
+  botRow.className = 'ag-msg bot';
+  botRow.innerHTML = `<div class="ag-avatar">AI</div>
+    <div class="ag-wrap">
+      <div class="ag-events"></div>
+      <div class="ag-bubble"><span class="ag-thinking">正在检索依据并生成回答…</span></div>
+      <div class="ag-evidence"></div>
+    </div>`;
+  agThread.appendChild(botRow);
+
+  const bubble = botRow.querySelector('.ag-bubble');
+  const eventsBox = botRow.querySelector('.ag-events');
+  const evidenceBox = botRow.querySelector('.ag-evidence');
+  agScroll();
+
+  let answer = '';
+  let started = false;
+  agCtrl = new AbortController();
+  agStopBtn.style.display = 'inline-flex';
+
+  try {
+    const resp = await fetch('/api/agent/chat', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer ' + (localStorage.getItem('token') || ''),
+      },
+      body: JSON.stringify({ q: q, history: agHistory.slice(-12), type: 'all', pre_retrieval: true }),
+      signal: agCtrl.signal,
+    });
+
+    if (resp.status === 401) {
+      bubble.innerHTML = '<span class="ag-thinking">登录状态已失效，请重新登录后再使用 AI 对话。</span>';
+      agShowStatus('登录状态已失效，请重新登录后再使用 AI 对话。', 'warning', { label: '去登录', href: 'login.html' });
+      return;
+    }
+    if (!resp.ok) {
+      throw new Error('对话接口返回 ' + resp.status);
+    }
+    if (!resp.body || typeof resp.body.getReader !== 'function') {
+      throw new Error('当前浏览器不支持流式读取');
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buf = '';
+
+    while (true) {
+      const step = await reader.read();
+      if (step.done) break;
+      buf += decoder.decode(step.value, { stream: true });
+
+      let cut;
+      while ((cut = buf.indexOf('\n\n')) >= 0) {
+        const raw = buf.slice(0, cut);
+        buf = buf.slice(cut + 2);
+        const ev = agParseSse(raw);
+        if (!ev) continue;
+
+        if (ev.event === 'meta') {
+          const modeText = AG_MODE_TEXT[ev.data.retrieval_mode] || '';
+          agChatMode.textContent = modeText ? '依据：' + modeText : '本地模型';
+        } else if (ev.event === 'context') {
+          agRenderEvidence(evidenceBox, ev.data);
+        } else if (ev.event === 'tool') {
+          const name = (ev.data && ev.data.name) || '工具';
+          const tag = document.createElement('span');
+          tag.className = 'ag-event';
+          tag.textContent = '工具 · ' + name + (ev.data && ev.data.prefetched ? '（预取）' : '');
+          eventsBox.appendChild(tag);
+        } else if (ev.event === 'token') {
+          const t = ev.data && typeof ev.data.t === 'string' ? ev.data.t : '';
+          if (t) {
+            if (!started) { bubble.textContent = ''; started = true; }
+            answer += t;
+            bubble.textContent = answer;
+            agScroll();
+          }
+        } else if (ev.event === 'done') {
+          const d = ev.data || {};
+          const tools = Array.isArray(d.tools)
+            ? Array.from(new Set(d.tools.map(function (t) { return t && t.name; }).filter(Boolean)))
+            : [];
+          const parts = [];
+          if (typeof d.elapsed_ms === 'number') parts.push('耗时 ' + Math.round(d.elapsed_ms) + ' ms');
+          if (typeof d.chars === 'number') parts.push(d.chars + ' 字');
+          if (tools.length) parts.push('工具 ' + tools.join('、'));
+          agThreadMeta.textContent = parts.join(' · ');
+        } else if (ev.event === 'error') {
+          const msg = ev.data && ev.data.message ? ev.data.message : '未知错误';
+          if (ev.data && ev.data.code === 'llm_not_ready') {
+            agShowStatus('本地对话模型未就绪，暂时只能使用站内搜索。', 'warning', { label: '改为站内搜索', onclick: 'agFallbackSearch()' });
+            bubble.innerHTML = '<span class="ag-thinking">本地对话模型未就绪，本条问题未作答。</span>';
+          } else {
+            agShowStatus('AI 对话失败：' + msg, 'error', { label: '重试', onclick: 'agRetryLast()' });
+            bubble.innerHTML = '<span class="ag-thinking">回答生成失败。</span>';
+          }
+        }
+      }
+    }
+
+    if (!started && !answer) {
+      bubble.innerHTML = '<span class="ag-thinking">模型没有返回内容，可换个说法或改用站内搜索。</span>';
+    } else if (answer) {
+      agHistory.push({ role: 'user', content: q });
+      agHistory.push({ role: 'assistant', content: answer });
+      if (agHistory.length > 12) agHistory = agHistory.slice(-12);
+    }
+  } catch (e) {
+    if (e && e.name === 'AbortError') {
+      agThreadMeta.textContent = '已停止生成' + (answer ? '（保留已生成内容）' : '');
+      if (!answer) bubble.innerHTML = '<span class="ag-thinking">已停止生成。</span>';
+    } else {
+      bubble.innerHTML = '<span class="ag-thinking">对话失败：' + agEsc(e && e.message ? e.message : '未知错误') + '</span>';
+      agShowStatus('AI 对话请求失败：' + (e && e.message ? e.message : '未知错误') + '。可重试，或改用站内搜索。', 'error', { label: '重试', onclick: 'agRetryLast()' });
+    }
+  } finally {
+    agCtrl = null;
+    agStopBtn.style.display = 'none';
+  }
+}
+
+function agParseSse(raw) {
+  let event = 'message';
+  const dataLines = [];
+  raw.split(/\r?\n/).forEach(function (line) {
+    if (line.indexOf('event:') === 0) {
+      event = line.slice(6).trim();
+    } else if (line.indexOf('data:') === 0) {
+      dataLines.push(line.slice(5).replace(/^ /, ''));
+    }
+  });
+  const text = dataLines.join('\n');
+  if (!text) return null;
+  let data = text;
+  try { data = JSON.parse(text); } catch (e) { /* 非 JSON 时保留原文 */ }
+  return { event: event, data: data };
+}
+
+function agRenderEvidence(box, data) {
+  const items = data && Array.isArray(data.items) ? data.items : [];
+  if (!items.length) {
+    box.innerHTML = '<div class="ag-ev-empty">本次没有检索到站内依据，回答可能只基于通用知识。</div>';
+    return;
+  }
+  const total = typeof data.total === 'number' ? data.total : items.length;
+  box.innerHTML = `<div class="ag-ev-title">站内依据 ${total} 条</div>` + items.map(function (it, i) {
+    const meta = [AG_TYPE[it.type] || it.type || '', it.category || '', it.created_at || ''].filter(Boolean).join(' · ');
+    return `<a class="ag-ev-item" href="${agEsc(it.link || '#')}">
+      <span class="ag-ev-idx">${i + 1}</span>
+      <span class="ag-ev-body">
+        <span class="ag-ev-h">${agEsc(it.title || '')}</span>
+        ${it.snippet ? `<span class="ag-ev-s">${agEsc(it.snippet)}</span>` : ''}
+        ${meta ? `<span class="ag-ev-m">${agEsc(meta)}</span>` : ''}
+      </span>
+    </a>`;
+  }).join('');
+}
+
+function agStop() {
+  if (agCtrl) { try { agCtrl.abort(); } catch (e) { /* 忽略 */ } }
+}
+
+function agFallbackSearch() {
+  const q = (agInputEl.value || '').trim();
+  if (!q) return;
+  agSetBusy(true);
+  agSearch(q).catch(function (e) {
+    agShowStatus('站内检索失败：' + (e && e.message ? e.message : '未知错误'), 'error');
+  }).finally(function () { agSetBusy(false); });
+}
+
+function agRetryLast() {
+  const q = (agInputEl.value || '').trim();
+  if (q) agSubmit();
+}
+
+/* ================= 初始化 ================= */
+(function agInit() {
+  if (!isLogin()) {
+    agShowStatus('当前未登录：可以直接浏览这个页面，但搜索与 AI 对话需要登录后才能使用。', 'warning', { label: '去登录', href: 'login.html' });
+    agModeBadge.textContent = '待登录';
+    return;
+  }
+  // 对话服务自检（只看 HTTP 是否可用，不解析具体字段）
+  API.get('/api/agent/status').then(function () {
+    agShowStatus('');
+  }).catch(function () {
+    agShowStatus('对话服务自检未通过，AI 对话可能不可用，站内搜索仍可正常使用。', 'warning');
+  });
+
+  const params = new URLSearchParams(location.search);
+  const q0 = (params.get('q') || '').trim();
+  const mode0 = (params.get('mode') || '').trim();
+  if (q0) {
+    agInputEl.value = q0;
+    if (mode0 === 'chat') {
+      agSetMode('chat', '按链接带入对话模式');
+      agSetBusy(true);
+      agChat(q0).finally(function () { agSetBusy(false); });
+    } else {
+      agSubmit();
+    }
+  }
+})();
+</script>
+</body>
+</html>

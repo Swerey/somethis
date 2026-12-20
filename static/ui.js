@@ -93,6 +93,7 @@ function renderNav(activePage) {
     ['index.html', '推荐', 'home'],
     ['video_list.html', '视频', 'video'],
     ['live_list.html', '直播', 'live'],
+    ['agent.html', 'AI 助手', 'comment'],
   ];
   const publish = [
     ['publish.html', '发帖', 'post'],
@@ -101,6 +102,9 @@ function renderNav(activePage) {
   const adminItems = [
     ['video_review.html', '视频审核', 'review'],
     ['review_queue.html', '存疑队列', 'appeal'],
+    ['report_manage.html', '举报处理', 'ban'],
+    ['appeal_review.html', '申诉复核', 'comment'],
+    ['banned_words_admin.html', '敏感词', 'settings'],
     ['user_manage.html', '用户管理', 'user'],
     ['admin.html', '审核台', 'settings'],
     ['audit_logs.html', '审计日志', 'log'],
@@ -130,13 +134,21 @@ function renderNav(activePage) {
             </div>
           </details>` : ''}
       </nav>
-      <div class="nav-search"><input id="navKw" placeholder="搜索帖子 / 视频..." aria-label="搜索关键词"><button onclick="navSearch()">${faIcon('search', 'nav-fa')} 搜索</button></div>
+      <div class="nav-search">
+        <div class="nav-kw-wrap">
+          <input id="navKw" placeholder="搜索、提问或输入网址" aria-label="搜索或提问" autocomplete="off">
+          <span class="nav-mode" id="navMode" aria-live="polite">搜索</span>
+        </div>
+        <button id="navGoBtn" onclick="navSearch()">${faIcon('search', 'nav-fa')}<span class="btn-txt">搜索</span></button>
+      </div>
       <div class="nav-right" id="navRight">
         ${u ? `
           <span class="user"><span class="avatar" aria-hidden="true">${esc((u.nickname || u.username || '?').slice(0, 1))}</span>
           <span>${esc(u.nickname || u.username)}</span>
           <span class="credit">信用 ${esc(u.credit_score)}</span>
-          <a href="profile.html"><button class="btn sm">${faIcon('credit', 'nav-fa')} 我的信用</button></a>
+          <a href="profile.html"><button class="btn sm">${faIcon('user', 'nav-fa')} 个人中心</button></a>
+          <a href="profile.html#notice"><button class="btn sm" id="navNoticeBtn" title="站内通知">${faIcon('notification', 'nav-fa')} 通知<span id="navNoticeBadge" style="display:none;margin-left:5px;background:#e5484d;color:#fff;border-radius:9px;padding:1px 6px;font-size:11px;line-height:1.35"></span></button></a>
+          <a href="user_page.html?id=${esc(u.id)}"><button class="btn sm">${faIcon('home', 'nav-fa')} 我的主页</button></a>
           ${u.role === 'admin' ? '<span class="chip blocked">管理员</span>' : ''}
           <button class="btn sm logout" onclick="logout()">退出</button></span>` : `
           <a href="login.html"><button class="btn primary">${faIcon('user', 'nav-fa')} 登录 / 注册</button></a>`}
@@ -156,7 +168,30 @@ function renderNav(activePage) {
       return `<a href="index.html?cat=${encodeURIComponent(c)}" class="${act ? 'active' : ''}" ${act ? '' : 'style="color:' + catColor(c) + '"'}>${faIcon(CAT_ICONS[c] || 'search', 'cat-fa')} ${c}</a>`;
     }).join('');
   }
+  initNavSearch();
+  startNoticeBadge(u);
 }
+
+/** 导航未读通知角标：60 秒轮询一次，各页面共用 */
+var _noticeBadgeTimer = 0;
+function refreshNoticeBadge() {
+  var badge = document.getElementById('navNoticeBadge');
+  if (!badge) return Promise.resolve(0);
+  if (typeof API === 'undefined' || !API.get) return Promise.resolve(0);
+  return API.get('/api/me/notifications/unread-count').then(function (d) {
+    var n = (d && d.total) || 0;
+    badge.textContent = n > 99 ? '99+' : String(n);
+    badge.style.display = n > 0 ? 'inline-block' : 'none';
+    return n;
+  }).catch(function () { badge.style.display = 'none'; return 0; });
+}
+function startNoticeBadge(u) {
+  if (!u) return;
+  refreshNoticeBadge();
+  clearInterval(_noticeBadgeTimer);
+  _noticeBadgeTimer = setInterval(refreshNoticeBadge, 60000);
+}
+if (typeof window !== 'undefined') { window.refreshNoticeBadge = refreshNoticeBadge; }
 
 function toggleNav() {
   const nav = document.querySelector('.nav');
@@ -164,10 +199,89 @@ function toggleNav() {
   nav.classList.toggle('nav-open');
 }
 
+/* ===== 单输入框智能切换 =====
+   一个输入框同时承担"找内容"和"问问题"：输入时实时判定意图并在框内右侧显示
+   当前模式（搜索 / 对话），回车或点击按模式分发到不同链路，用户不必手动切 Tab。
+   判定以后端 query_router 为准，前端不另写一套规则，避免两处规则漂移。 */
+
+let _navRoute = 'search';
+let _navRouteTimer = null;
+
+function injectNavStyle() {
+  if (document.getElementById('navSearchStyle')) return;
+  const s = document.createElement('style');
+  s.id = 'navSearchStyle';
+  s.textContent = `
+.nav-search { position: relative; flex: 1; max-width: 380px; display: flex; }
+.nav-kw-wrap { flex: 1; display: flex; align-items: center; gap: 8px; min-width: 0;
+  background: #1c1f24; border: 1px solid #4a4f58; border-radius: 8px 0 0 8px;
+  padding: 0 8px 0 12px; transition: border-color .15s; }
+.nav-kw-wrap:focus-within { border-color: #ffffff; }
+.nav-search input { flex: 1; min-width: 0; background: transparent; border: 0; outline: none;
+  color: #e8eaed; padding: 7px 0; font-size: 13px; }
+.nav-search input::placeholder { color: #8b9098; }
+/* 搜索态也要能看清：深灰底 + 浅字，与对话态白底形成对比但不抢焦点 */
+.nav-mode { flex: none; font-size: 11px; line-height: 1; padding: 4px 8px; border-radius: 999px;
+  background: #2f343b; border: 1px solid #565c66; color: #c9cfd8; white-space: nowrap;
+  user-select: none; min-width: 34px; text-align: center;
+  transition: background .15s, color .15s, border-color .15s; }
+.nav-mode.chat { background: #ffffff; border-color: #ffffff; color: #0d0f12; font-weight: 600; }
+.nav-search button { flex: none; display: inline-flex; align-items: center; gap: 6px;
+  background: #ffffff; border: 1px solid #ffffff; border-radius: 0 8px 8px 0;
+  color: #0d0f12; padding: 7px 16px; font-size: 13px; font-weight: 600; cursor: pointer; }
+.nav-search button:hover { background: #d9dde3; }
+@media (max-width: 720px) {
+  /* 窄屏保留模式提示，只压缩尺寸，避免智能切换对用户不可见 */
+  .nav-mode { font-size: 10px; padding: 3px 6px; min-width: 30px; }
+  .nav-search { max-width: none; }
+  .nav-search button { padding: 7px 10px; }
+  .nav-search button span.btn-txt { display: none; }
+}`;
+  document.head.appendChild(s);
+}
+
+function setNavMode(route) {
+  _navRoute = route === 'chat' ? 'chat' : 'search';
+  const badge = document.getElementById('navMode');
+  const btn = document.getElementById('navGoBtn');
+  const isChat = _navRoute === 'chat';
+  if (badge) {
+    badge.textContent = isChat ? '对话' : '搜索';
+    badge.classList.toggle('chat', isChat);
+  }
+  if (btn) btn.innerHTML = faIcon(isChat ? 'comment' : 'search', 'nav-fa') +
+    `<span class="btn-txt">${isChat ? '对话' : '搜索'}</span>`;
+}
+
+function initNavSearch() {
+  injectNavStyle();
+  const inp = document.getElementById('navKw');
+  if (!inp) return;
+  inp.addEventListener('input', () => {
+    const v = inp.value.trim();
+    clearTimeout(_navRouteTimer);
+    if (!v) { setNavMode('search'); return; }
+    _navRouteTimer = setTimeout(() => {
+      // 判定失败回落搜索：至少保证回车后走检索，不会卡在对话模式却拿不到结果
+      API.get('/api/search/route?q=' + encodeURIComponent(v))
+        .then(d => setNavMode(d.route))
+        .catch(err => {
+          setNavMode('search');
+          console.warn('[nav-search] 意图判定失败，已回落搜索模式：', err && err.message);
+        });
+    }, 320);
+  });
+  inp.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); navSearch(); }
+  });
+}
+
 function navSearch() {
-  const kw = document.getElementById('navKw').value.trim();
-  if (!kw) return;
-  location.href = 'index.html?q=' + encodeURIComponent(kw);
+  const kw = (document.getElementById('navKw') || {}).value || '';
+  if (!kw.trim()) return;
+  const q = kw.trim();
+  const mode = _navRoute === 'chat' ? 'chat' : 'search';
+  location.href = 'index.html?q=' + encodeURIComponent(q) + (mode === 'chat' ? '&mode=chat' : '');
 }
 
 function logout() {
@@ -267,4 +381,94 @@ async function unpinCarousel(pinId) {
     await API.del('/api/admin/carousel/' + pinId);
     showToast('已取消置顶', 'success');
   } catch (e) { showToast(e.message, 'error'); }
+}
+
+/* ===== P1-2 六：审核状态统一提示（区分“审核服务不可用降级”与“内容待人工复核”） =====
+   依赖后端 audit 结果字段：status / needs_review / degraded / message。
+   所有依赖审核的发送入口（帖子、评论、弹幕）都应调用本函数，禁止静默失败或假装成功。 */
+const AUDIT_STATUS_TEXT = { visible: '已通过审核并展示', folded: '已提交，等待人工复核', blocked: '已被拦截', warned: '已发布（含风险提示）' };
+
+function auditNotice(audit) {
+  if (!audit || typeof audit !== 'object') return null;
+  if (audit.degraded) {
+    return {
+      level: 'warning',
+      title: '审核服务暂不可用',
+      text: audit.message || '识别服务暂不可用，内容已暂缓待审，人工复核通过后展示',
+      pending: true,
+    };
+  }
+  const status = audit.status || '';
+  if (status === 'blocked') {
+    return { level: 'error', title: '内容被拦截', text: audit.message || '内容含违规成分，已被拦截', pending: false };
+  }
+  if (status === 'folded' || audit.needs_review) {
+    return { level: 'warning', title: '内容待人工复核', text: audit.message || '内容已提交，人工复核通过后展示', pending: true };
+  }
+  if (status === 'warned') {
+    return { level: 'warning', title: '已发布并提示', text: audit.message || '内容已发布，带有风险提示', pending: false };
+  }
+  return null;
+}
+
+/** 弹出审核结论提示；返回是否处于待处理（待复核/降级）状态 */
+function notifyAudit(audit, okFallback) {
+  const n = auditNotice(audit);
+  if (!n) {
+    if (okFallback) showToast(okFallback, 'success');
+    return false;
+  }
+  showToast(n.title + '：' + n.text, n.level === 'error' ? 'error' : 'warning');
+  return !!n.pending;
+}
+
+/** 在指定容器写入持久可见的审核状态条（无则清除），用于表单页长期可见提示 */
+function renderAuditBanner(el, audit) {
+  if (!el) return;
+  const n = auditNotice(audit);
+  if (!n) { el.innerHTML = ''; el.style.display = 'none'; return; }
+  const cls = n.level === 'error' ? 'danger' : 'warn';
+  el.className = 'audit-banner ' + cls;
+  el.style.display = '';
+  el.innerHTML = '<b>' + esc(n.title) + '</b>：' + esc(n.text);
+}
+
+/* ===== P1-2 六（修复）：页面加载即查审核服务可用性 =====
+   之前只有提交后才知道审核离线，用户发帖/评论/弹幕前完全无从知晓。
+   fetchAuditStatus() 取不到状态时按“不可用”处理，绝不假装正常。 */
+let _auditStatusCache = null;
+let _auditStatusAt = 0;
+
+function fetchAuditStatus(force) {
+  const now = Date.now();
+  if (!force && _auditStatusCache && (now - _auditStatusAt) < 15000) return Promise.resolve(_auditStatusCache);
+  if (typeof API === 'undefined' || !API.get) return Promise.resolve(null);
+  return API.get('/api/audit/status').then(function (st) {
+    _auditStatusCache = st;
+    _auditStatusAt = Date.now();
+    return st;
+  }).catch(function () { return null; });
+}
+
+/** 审核服务不可用（或状态取不到）时写入常驻提示条；服务正常则清空。返回是否显示 */
+function showAuditOfflineBanner(el, status) {
+  if (!el) return false;
+  // 取不到状态也算不可用（不静默假装正常）
+  const off = !status ? true : !!(status.degraded || status.available === false);
+  if (!off) { el.innerHTML = ''; el.style.display = 'none'; return false; }
+  el.className = 'audit-banner warn';
+  el.style.display = '';
+  el.innerHTML = '<b>审核服务暂不可用</b>：' +
+    esc((status && status.message) || '识别服务暂不可用，内容将暂缓待审，人工复核通过后展示');
+  return true;
+}
+
+/** 一次调用同时给多个入口挂提示条 */
+function watchAuditBanner(ids) {
+  const list = (ids || []).map(function (id) { return document.getElementById(id); }).filter(Boolean);
+  if (!list.length) return Promise.resolve(null);
+  return fetchAuditStatus().then(function (st) {
+    list.forEach(function (el) { showAuditOfflineBanner(el, st); });
+    return st;
+  });
 }

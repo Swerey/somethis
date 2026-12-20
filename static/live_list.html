@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
@@ -6,7 +6,7 @@
 <title>直播间列表- SomeWhere社区</title>
 <meta name="description" content="SomeWhere社区直播间列表，发现正在直播的房间。">
 
-<link rel="stylesheet" href="common.css?v=20261029">
+<link rel="stylesheet" href="common.css?v=20261219a">
 
 </head>
 <body>
@@ -29,9 +29,9 @@
   </div>
 </div>
 
-<script src="icons.js?v=20261029"></script>
-<script src="api.js?v=20261029"></script>
-<script src="ui.js?v=20261029"></script>
+<script src="icons.js?v=20261218f"></script>
+<script src="api.js?v=20261031"></script>
+<script src="ui.js?v=20261218e"></script>
 <script>
 renderNav('live');
 
@@ -59,11 +59,17 @@ async function createRoom() {
   if (!isLogin()) { showToast('请先登录'); location.href = 'login.html'; return; }
   const title = document.getElementById('roomTitle').value.trim();
   if (!title) { showToast('请填写直播间标题'); return; }
+  const hint = document.getElementById('roomHint');
   try {
     const res = await API.post('/api/live/rooms', { title, cover: '' });
-    document.getElementById('roomHint').textContent = '开播成功，正在进入直播间...';
+    hint.textContent = '开播成功，正在进入直播间...';
     setTimeout(() => location.href = 'live_room.html?id=' + res.room.id, 600);
-  } catch (e) { showToast(e.message, 'error'); }
+  } catch (e) {
+    // 标题审核未通过/待审核（后端 fail-closed 拒绝）时，直接展示后端 detail 文案
+    const msg = (e && e.message) || '创建直播间失败';
+    hint.textContent = msg;
+    if (!e || !e._toasted) showToast(msg, 'error');
+  }
 }
 
 loadRooms();

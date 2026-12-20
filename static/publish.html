@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
@@ -6,7 +6,7 @@
 <title>发帖 / 上传视频 - SomeWhere社区</title>
 <meta name="description" content="SomeWhere社区发帖与上传视频发布页。">
 
-<link rel="stylesheet" href="common.css?v=20261029">
+<link rel="stylesheet" href="common.css?v=20261219a">
 
 </head>
 <body>
@@ -40,6 +40,8 @@
       </select>
     </div>
     <button class="btn primary" onclick="publishPost()" data-icon="post">发布</button>
+    <!-- P1-2 六：审核状态可见提示（含审核服务降级告知） -->
+    <div class="audit-banner hint" id="postAudit" style="display:none"></div>
   </div>
 
   <!-- 上传视频 -->
@@ -56,6 +58,13 @@
       <div class="hint" id="videoDescHint"></div>
     </div>
     <div class="form-group">
+      <label>视频分类</label>
+      <select class="form-input" id="videoCategory">
+        <option value="">请选择分类</option>
+      </select>
+      <div class="hint">分类由后端白名单统一下发，未选择时归入默认分类</div>
+    </div>
+    <div class="form-group">
       <label>视频文件（mp4/webm/mov，≤200MB）</label>
       <input type="file" class="form-input" id="videoFile" accept="video/mp4,video/webm,video/quicktime">
       <video id="videoPreview" controls style="display:none;max-width:100%;max-height:240px;margin-top:8px;border-radius:8px"></video>
@@ -70,9 +79,9 @@
   </div>
 </div>
 
-<script src="icons.js?v=20261029"></script>
-<script src="api.js?v=20261029"></script>
-<script src="ui.js?v=20261029"></script>
+<script src="icons.js?v=20261218f"></script>
+<script src="api.js?v=20261031"></script>
+<script src="ui.js?v=20261218e"></script>
 <script>
 renderNav();
 let precheckTimer = null;
@@ -120,11 +129,17 @@ async function publishPost() {
   const content = document.getElementById('postContent').value.trim();
   const category = document.getElementById('postCategory').value;
   if (!title || !content) { showToast('标题和内容不能为空'); return; }
+  const banner = document.getElementById('postAudit');
   try {
     const res = await API.post('/api/posts', { title, content, category });
-    showToast('发布成功' + (res.audit.status !== 'visible' ? '：' + res.audit.message : ''), res.audit.status === 'visible');
-    if (res.audit.status !== 'blocked') setTimeout(() => location.href = 'post.html?id=' + res.post.id, 900);
-  } catch (e) { showToast(e.message, 'error'); }
+    // P1-2 六：按后端真实 audit 结果给出可见提示，降级时明确告知“审核服务暂不可用”
+    renderAuditBanner(banner, res.audit);
+    const pending = notifyAudit(res.audit, '发布成功');
+    if (res.audit.status !== 'blocked') setTimeout(() => location.href = 'post.html?id=' + res.post.id, pending ? 1600 : 900);
+  } catch (e) {
+    renderAuditBanner(banner, null);
+    if (!e._toasted) showToast(e.message, 'error');
+  }
 }
 
 async function uploadVideo() {
@@ -137,6 +152,8 @@ async function uploadVideo() {
   const fd = new FormData();
   fd.append('title', title);
   fd.append('description', desc);
+  const cat = (document.getElementById('videoCategory') || {}).value || '';
+  if (cat) fd.append('category', cat);
   fd.append('file', file);
   if (coverFile) fd.append('cover', coverFile);
   document.getElementById('videoStatus').textContent = '上传中...';
@@ -164,6 +181,29 @@ document.getElementById('videoCover').addEventListener('change', function () {
 });
 
 bindPrecheck();
+
+// P1-2 三：视频分类选项取自后端白名单（/api/videos/categories 下发全量分类）
+async function loadVideoCategories() {
+  const sel = document.getElementById('videoCategory');
+  if (!sel) return;
+  try {
+    const res = await API.get('/api/videos/categories');
+    const list = (res.items || []).map(it => it.category)
+      .filter(c => c && c !== '未分类' && c !== '推荐');
+    sel.innerHTML = '<option value="">请选择分类</option>' +
+      list.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+  } catch (e) {
+    sel.innerHTML = '<option value="">分类加载失败，将归入默认分类</option>';
+  }
+}
+loadVideoCategories();
+</script>
+<script>
+/* 修复（第二项）：页面加载即查询审核服务可用性，离线时在入口附近常驻提示，
+   不再等用户提交后才发现审核不可用（提交后的提示也不会 2 秒消失）。 */
+document.addEventListener('DOMContentLoaded', function () {
+  if (typeof watchAuditBanner === 'function') watchAuditBanner(['postAudit']);
+});
 </script>
 </body>
 </html>

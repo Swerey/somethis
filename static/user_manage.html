@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
@@ -6,7 +6,7 @@
 <title>用户管理 - SomeWhere社区</title>
 <meta name="description" content="SomeWhere社区用户管理后台（管理员专用）。">
 
-<link rel="stylesheet" href="common.css?v=20261029">
+<link rel="stylesheet" href="common.css?v=20261219a">
 
 </head>
 <body>
@@ -62,9 +62,30 @@
   </div>
 </div>
 
-<script src="icons.js?v=20261029"></script>
-<script src="api.js?v=20261029"></script>
-<script src="ui.js?v=20261029"></script>
+<!-- 用户详情弹窗 -->
+<div id="detailModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.62);z-index:99;align-items:center;justify-content:center">
+  <div style="background:#ffffff;border:1px solid #e5e5e5;border-radius:12px;padding:18px 20px;width:min(720px,92vw);max-height:86vh;overflow:auto">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+      <div style="font-weight:700" data-icon="user">用户详情 <span id="detailTarget" style="color:var(--fg-2)"></span></div>
+      <button class="btn sm" onclick="closeUserDetail()">关闭</button>
+    </div>
+    <div id="detailBody"><div class="empty-tip">加载中...</div></div>
+
+    <div style="border-top:1px solid #eeeeee;margin-top:14px;padding-top:12px">
+      <div class="hint" style="margin:0 0 6px">信用分调整（当前 <b id="detailCredit">-</b>，范围 0~100）</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <input class="form-input" id="creditDelta" type="number" min="-100" max="100" step="1" placeholder="增减值，如 -5 或 +10" style="width:170px">
+        <input class="form-input" id="creditReason" maxlength="100" placeholder="调整原因（写入审计）" style="flex:1;min-width:200px">
+        <button class="btn primary" onclick="adjustCredit()">提交调整</button>
+      </div>
+      <div class="hint" style="margin:6px 0 0">正数加分、负数扣分，提交后立即生效并记录信用分日志与审计日志。</div>
+    </div>
+  </div>
+</div>
+
+<script src="icons.js?v=20261218f"></script>
+<script src="api.js?v=20261031"></script>
+<script src="ui.js?v=20261218e"></script>
 <script>
 renderNav();
 const u = currentUser();
@@ -112,6 +133,7 @@ async function loadUsers() {
           : '<span class="chip ok">正常</span>'}</td>
         <td>${timeAgo(x.created_at)}</td>
         <td style="white-space:nowrap">
+          <button class="btn sm" onclick="openUserDetail(${x.id})">详情</button>
           ${x.status === 'banned' || x.credit_score <= 0
             ? `<button class="btn sm" style="background:#ffffff;color:#000000;border-color:#ffffff" onclick="unbanUser(${x.id})">解封</button>`
             : `<button class="btn danger sm" onclick="openBanModal(${x.id},'${esc(x.nickname || x.username || '')}')">${getIcon('ban', 13)} 封禁</button>`}
@@ -149,6 +171,86 @@ async function unbanUser(id) {
   try {
     await API.post('/api/admin/users/' + id + '/ban', { action: 'unban' });
     showToast('已解封该用户', 'success');
+    loadUsers();
+  } catch (e) { showToast(e.message, 'error'); }
+}
+
+/* ---------- 用户详情 / 信用分调整 ---------- */
+let detailUid = 0;
+
+function closeUserDetail() {
+  document.getElementById('detailModal').style.display = 'none';
+}
+
+async function openUserDetail(id) {
+  detailUid = id;
+  document.getElementById('detailTarget').textContent = '#' + id;
+  document.getElementById('detailBody').innerHTML = '<div class="empty-tip">加载中...</div>';
+  document.getElementById('detailCredit').textContent = '-';
+  document.getElementById('creditDelta').value = '';
+  document.getElementById('creditReason').value = '';
+  document.getElementById('detailModal').style.display = 'flex';
+  try {
+    const d = await API.get('/api/admin/users/' + id + '/detail');
+    const uu = d.user || {};
+    const c = d.counts || {};
+    const st = uu.status === 'banned'
+      ? '<span class="chip blocked">已封禁</span>' + (uu.banned_reason ? ' ' + esc(uu.banned_reason) : '')
+      : '<span class="chip ok">正常</span>';
+    const vrows = (d.recent_violations || []).map(v =>
+      `<tr><td>${v.id}</td><td>${esc(v.source_type || '-')}</td><td>${esc(v.label || '-')}</td>
+       <td>${esc(v.risk_level || '-')}</td><td>${esc(v.action || '-')}</td><td>${esc(v.created_at || '-')}</td></tr>`).join('');
+    const crows = (d.recent_credit_logs || []).map(g =>
+      `<tr><td>${g.id}</td><td style="color:${g.delta > 0 ? '#3fae3f' : '#ffffff'};font-weight:700">${g.delta > 0 ? '+' + g.delta : g.delta}</td>
+       <td>${esc(g.reason || '-')}</td><td>${esc(g.created_at || '-')}</td></tr>`).join('');
+    document.getElementById('detailBody').innerHTML = `
+      <table class="grid" style="margin-bottom:10px">
+        <tr><th style="width:110px">用户名</th><td>${esc(uu.username || '-')}</td>
+            <th style="width:110px">昵称</th><td>${esc(uu.nickname || '-')}</td></tr>
+        <tr><th>手机号</th><td>${esc(uu.phone || '未绑定')}</td>
+            <th>角色</th><td>${uu.role === 'admin' ? '管理员' : '用户'}</td></tr>
+        <tr><th>信用分</th><td><b>${uu.credit_score ?? '-'}</b></td>
+            <th>违规次数</th><td>${uu.violation_count ?? 0}</td></tr>
+        <tr><th>状态</th><td>${st}</td>
+            <th>注册时间</th><td>${esc(uu.created_at || '-')}</td></tr>
+      </table>
+      <div class="hint" style="margin:0 0 6px">
+        帖子 ${c.posts ?? 0} · 评论 ${c.comments ?? 0} · 视频评论 ${c.video_comments ?? 0} ·
+        弹幕 ${c.danmaku ?? 0} · 违规 ${c.violations ?? 0} · 举报 ${c.reports_made ?? 0} ·
+        未读通知 ${c.unread_notifications ?? 0}
+      </div>
+      <div class="hint" style="margin:10px 0 4px">最近违规</div>
+      <table class="grid">
+        <thead><tr><th>ID</th><th>来源</th><th>类别</th><th>风险</th><th>处置</th><th>时间</th></tr></thead>
+        <tbody>${vrows || '<tr><td colspan="6" style="text-align:center;color:var(--fg-3)">暂无违规记录</td></tr>'}</tbody>
+      </table>
+      <div class="hint" style="margin:10px 0 4px">最近信用分变动</div>
+      <table class="grid">
+        <thead><tr><th>ID</th><th>变动</th><th>原因</th><th>时间</th></tr></thead>
+        <tbody>${crows || '<tr><td colspan="4" style="text-align:center;color:var(--fg-3)">暂无信用分记录</td></tr>'}</tbody>
+      </table>`;
+    document.getElementById('detailCredit').textContent = uu.credit_score ?? '-';
+  } catch (e) {
+    document.getElementById('detailBody').innerHTML =
+      '<div class="empty-tip">加载失败：' + esc(e.message) + '</div>';
+  }
+}
+
+async function adjustCredit() {
+  if (!detailUid) return;
+  const delta = parseInt(document.getElementById('creditDelta').value, 10);
+  const reason = document.getElementById('creditReason').value.trim();
+  if (!delta || Number.isNaN(delta)) { showToast('请填写非 0 的增减值', 'warning'); return; }
+  if (delta < -100 || delta > 100) { showToast('增减值范围 -100 ~ 100', 'warning'); return; }
+  if (!reason) { showToast('请填写调整原因', 'warning'); return; }
+  const tip = '确认将该用户信用分调整 ' + (delta > 0 ? '+' + delta : delta) + '？\n原因：' + reason;
+  if (!confirm(tip)) return;
+  try {
+    const r = await API.post('/api/admin/users/' + detailUid + '/credit', { delta: delta, reason: reason });
+    showToast('信用分 ' + r.before + ' → ' + r.after, 'success');
+    document.getElementById('creditDelta').value = '';
+    document.getElementById('creditReason').value = '';
+    openUserDetail(detailUid);
     loadUsers();
   } catch (e) { showToast(e.message, 'error'); }
 }

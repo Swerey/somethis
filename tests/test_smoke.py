@@ -14,6 +14,7 @@
 import os
 import sys
 import tempfile
+import uuid
 
 import pytest
 
@@ -32,15 +33,33 @@ from audit import engine, rules  # noqa: E402
 
 init_db()
 
-# 模块级共享状态：普通用户 token / admin token / 存疑条目 id
-_STATE = {"user_token": None, "admin_token": None, "queue_id": None}
+# 模块级共享状态：普通用户 token / admin token / 注册用户名 / 存疑条目 id
+_STATE = {"user_token": None, "admin_token": None, "user_name": None, "queue_id": None}
 
 
 @pytest.fixture(scope="module")
 def client():
     init_db()
     with TestClient(app_main.app) as c:
+        # 身份前置：在 client 建好时就备齐普通用户与管理员 token，
+        # 避免任何用例（尤其是单跑某个用例时）依赖"前一个用例先跑过"。
+        _ensure_identity(c)
         yield c
+
+
+def _ensure_identity(client):
+    """幂等准备：注册唯一普通用户并登录 + 登录内置管理员"""
+    if not _STATE["user_token"]:
+        username = f"smoke_user_{uuid.uuid4().hex[:8]}"
+        _STATE["user_name"] = username
+        _STATE["user_token"] = _register_login(client, username, "smoke123", "冒烟用户")
+    if not _STATE["admin_token"]:
+        # 管理端链路使用内置管理员账号 admin/admin123（注册接口不产生 admin 角色）
+        r = client.post("/api/auth/login", json={"username": "admin", "password": "admin123"})
+        assert r.status_code == 200, r.text
+        _STATE["admin_token"] = r.json()["token"]
+    return _STATE
+
 
 
 def _auth(token):
@@ -79,17 +98,14 @@ def _audit_count(action, target_type=None, target_id=None):
 
 # ---------- 1. 注册登录 ----------
 def test_register_login(client):
-    _STATE["user_token"] = _register_login(
-        client, "smoke_user", "smoke123", "冒烟用户"
-    )
-    # 管理端链路使用内置管理员账号 admin/admin123（注册接口不产生 admin 角色）
-    r = client.post("/api/auth/login", json={"username": "admin", "password": "admin123"})
-    assert r.status_code == 200, r.text
-    _STATE["admin_token"] = r.json()["token"]
-    # 校验注册/登录后能取到当前用户
+    # 注册 + 登录已在 client fixture 的 _ensure_identity 中完成（用户名带 uuid 后缀，
+    # 保证重复执行不会因「用户名已存在」失败）；此处校验两个 token 可用且能取到当前用户。
+    assert _STATE["user_token"], "普通用户注册/登录失败"
+    assert _STATE["admin_token"], "内置管理员登录失败"
     r = client.get("/api/auth/me", headers=_auth(_STATE["user_token"]))
-    assert r.status_code == 200
-    assert r.json()["user"]["username"] == "smoke_user"
+    assert r.status_code == 200, r.text
+    assert r.json()["user"]["username"] == _STATE["user_name"]
+
 
 
 # ---------- 2. 发帖拦截（词典命中） ----------
@@ -152,9 +168,32 @@ def test_enqueue_review(client, monkeypatch):
 
 
 # ---------- 4. 审核处置（管理员确认违规） ----------
-def test_review_dispose(client):
+def test_review_dispose(client, monkeypatch):
+    # 前置构造：单独运行本用例（或前序 enqueue 用例未执行）时，自行造一条存疑条目，
+    # 语义与 test_enqueue_review 一致——模型判中危但未达拦截阈值 -> visible + 入队待审。
+    if _STATE["queue_id"] is None:
+        def fake_predict(texts):
+            return {
+                "results": [{
+                    "label": "辱骂暴力",
+                    "probabilities": {"辱骂暴力": 0.70, "正常": 0.30},
+                }],
+                "latency_ms": 8,
+            }
+
+        monkeypatch.setattr(engine, "predict", fake_predict)
+        r = client.post("/api/posts", headers=_auth(_STATE["user_token"]), json={
+            "title": "存疑测试", "content": "这是一条疑似违规但未达拦截阈值的内容", "category": "闲聊",
+        })
+        assert r.status_code == 200, r.text
+        assert r.json()["audit"].get("needs_review") is True
+        _STATE["queue_id"] = _db_exec(
+            "SELECT id FROM review_queue ORDER BY id DESC LIMIT 1"
+        )[0]["id"]
+
     qid = _STATE["queue_id"]
     assert qid is not None, "前置链路未产生存疑条目"
+
 
     # 4.1 管理员列表可见该条目
     r = client.get("/api/admin/reviews?status=pending&page=1&page_size=50",

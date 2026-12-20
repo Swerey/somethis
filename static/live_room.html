@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
@@ -6,7 +6,7 @@
 <title>直播间 - SomeWhere社区</title>
 <meta name="description" content="SomeWhere社区直播间，实时互动观看。">
 
-<link rel="stylesheet" href="common.css?v=20261031">
+<link rel="stylesheet" href="common.css?v=20261219a">
 
 </head>
 <body>
@@ -85,9 +85,9 @@
   </div>
 </div>
 
-<script src="icons.js?v=20261031"></script>
+<script src="icons.js?v=20261218f"></script>
 <script src="api.js?v=20261031"></script>
-<script src="ui.js?v=20261031"></script>
+<script src="ui.js?v=20261218e"></script>
 <script>
 renderNav('live');
 const roomId = Number(new URLSearchParams(location.search).get('id') || 0);
@@ -98,6 +98,9 @@ let retryTimer = null;
 let reconnectAttempts = 0;
 const MAX_RECONNECT = 5;
 const dmColors = ['#ffffff', '#dddddd', '#cfcfcf', '#bfbfbf', '#aaaaaa', '#eeeeee', '#999999'];
+// P0-2b：弹幕上屏状态白名单（与后端 VISIBLE_STATUSES 一致）。服务端已只广播放行弹幕，
+// 这里再校验一次，避免协议变动或旧缓存页面把折叠/待审内容渲染给观众。
+const DM_VISIBLE = ['visible', 'warned'];
 
 // ---- 直播采集（摄像头 getUserMedia / 游戏 getDisplayMedia）----
 let broadcastStream = null;
@@ -400,8 +403,14 @@ function connectWs() {
   ws.onmessage = (ev) => {
     let data = {};
     try { data = JSON.parse(ev.data); } catch (e) { return; }
-    if (data.type === 'history') (data.items || []).forEach(m => spawnDm(m.content, m.status, m.nickname, m.id));
-    if (data.type === 'message') spawnDm(data.message.content, data.message.status, data.message.nickname, data.message.id);
+    // P0-2b：只渲染放行状态（visible/warned）的弹幕，folded/待审一律不上屏
+    if (data.type === 'history') (data.items || []).forEach(m => { if (DM_VISIBLE.indexOf(m.status) >= 0) spawnDm(m.content, m.status, m.nickname, m.id); });
+    if (data.type === 'message') {
+      const m = data.message || {};
+      if (DM_VISIBLE.indexOf(m.status) >= 0) spawnDm(m.content, m.status, m.nickname, m.id);
+    }
+    // 待审/折叠：服务端只回推发送者本人，本地不渲染，仅提示
+    if (data.type === 'pending') showToast(data.message || '已发送，审核通过后展示', 'warning');
     if (data.type === 'viewers') setViewerCount(data.count);
     if (data.type === 'users' && isHost) renderHostList(data.items || []);
     if (data.type === 'muted') showToast('您已被禁言，暂时无法发送弹幕' + (data.until && data.until !== '永久' ? '（至 ' + data.until + '）' : '（永久）'), 'error');
