@@ -17,9 +17,10 @@ logger = logging.getLogger("llm")
 
 OLLAMA_HOST = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
 LLM_MODEL = os.environ.get("AGENT_LLM_MODEL", "qwen2.5:7b-instruct-q4_K_M")
-# 4bit 7B 在 8GB 显存上，上下文给 2048 足够平台问答（依据 5 条 + 最近 6 轮），
-# 再大显存吃紧会被 WDDM 溢出到内存，速度反而骤降
-NUM_CTX = int(os.environ.get("AGENT_NUM_CTX", "2048"))
+# 4bit 7B 在 8GB 显存上，上下文给 4096：B3 系统提示 + 5 条检索依据 + 最近 6 轮
+# 实测约 2100~2300 tokens，2048 会触发 Ollama 400 超上下文；4096 的 KV cache
+# 约 235MB，与 4.6GB 模型合计仍在 8GB 显存内，再大则易被 WDDM 溢出到内存
+NUM_CTX = int(os.environ.get("AGENT_NUM_CTX", "4096"))
 NUM_PREDICT = int(os.environ.get("AGENT_NUM_PREDICT", "600"))
 TEMPERATURE = float(os.environ.get("AGENT_TEMPERATURE", "0.3"))
 # 尽量全量上 GPU；显存不足时由 Ollama 自行分层回落
